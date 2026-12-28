@@ -67,6 +67,19 @@ def contract_solver(slug, kernel, binding=None):
             f'    return validate_witness({slug!r}, arguments, result)\n')
 
 
+def incumbent_kernel(source):
+    tree = ast.parse(source)
+    definitions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    bound = definitions.get('solve_bound')
+    wrapper = definitions.get('solve')
+    if bound is None or wrapper is None:
+        raise ValueError('Schema incumbent must include solve_bound and solve')
+    lines = source.splitlines(keepends=True)
+    lines[bound.lineno - 1] = lines[bound.lineno - 1].replace('def solve_bound(', 'def baseline_bound(', 1)
+    del lines[wrapper.lineno - 1:wrapper.end_lineno]
+    return ''.join(lines).rstrip()
+
+
 def official_reference(slug, instance):
     data = json.loads(instance.read_text())
     if slug == 'stocksim2026':
@@ -158,7 +171,7 @@ def generate(endpoint, messages, tokens):
     return choice['message']['content'] or '', metrics
 
 
-def sandbox_command(workspace, slug):
+def sandbox_command(workspace, slug, time_limit):
     cpus = os.sched_getaffinity(0)
     available_cores = {}
     for cpu in sorted(cpus):
@@ -179,19 +192,23 @@ def sandbox_command(workspace, slug):
         '--setenv', 'OPENBLAS_NUM_THREADS', '1', '--setenv', 'OMP_NUM_THREADS', '1',
         '/usr/bin/prlimit', '--as=4294967296', '--fsize=16777216', '--',
         str(PYTHON), 'launch.py', '--problem', slug, '--instance', 'instance.json',
-        '--output', 'solution.json', '--time-limit', '60',
+        '--output', 'solution.json', '--time-limit', str(time_limit),
     ]
 
 
-def check_result(slug, instance, solution, folder, label, official):
+def check_result(slug, instance, solution, folder, label, official, *, checker=None,
+                 validate_solution=None):
     result = json.loads(solution.read_text())
     objective = result['objective_value']
     if type(objective) not in (int, float) or not math.isfinite(objective):
         raise ValueError('Invalid objective_value')
-    if label == 'synthetic' and slug == 'stocksim2026':
+    if validate_solution is not None:
+        validate_solution(result)
+    if checker is None and label == 'synthetic' and slug == 'stocksim2026':
         return check_stock(json.loads(instance.read_text()), result)
     checker_root = OFFICIAL if official else BENCHMARK
-    checker = checker_root / slug / 'feasibility_check.py'
+    if checker is None:
+        checker = checker_root / slug / 'feasibility_check.py'
     report = folder / 'checker.json'
     checked = subprocess.run([str(PYTHON), str(checker), '--instance_path', str(instance),
                               '--solution_path', str(solution), '--result_path', str(report)],
@@ -201,10 +218,16 @@ def check_result(slug, instance, solution, folder, label, official):
     verdict = json.loads(report.read_text())
     if not verdict['feasible']:
         raise ValueError('; '.join(map(str, verdict.get('violations', [])))[:900])
-    return verdict.get('computed_objective_value', objective)
+    checked_objective = verdict.get('computed_objective_value')
+    if checked_objective is None:
+        return objective
+    if type(checked_objective) not in (int, float) or not math.isfinite(checked_objective):
+        raise ValueError('Checker returned a non-finite objective')
+    return checked_objective
 
 
-def evaluate_case(code, slug, case, folder, *, official):
+def evaluate_case(code, slug, case, folder, *, official, checker=None,
+                  validate_solution=None, time_limit=60):
     instance, label, reference = case
     folder.mkdir()
     started = time.monotonic()
@@ -214,13 +237,14 @@ def evaluate_case(code, slug, case, folder, *, official):
         (workspace / 'solver.py').write_text(code)
         (workspace / 'launch.py').write_text(MEASUREMENT_WRAPPER)
         (workspace / 'solve.py').write_text(ENTRY_SOURCE)
-        (workspace / 'practice_schema.py').write_text(SCHEMA_SOURCE)
+        if checker is None:
+            (workspace / 'practice_schema.py').write_text(SCHEMA_SOURCE)
         shutil.copyfile(instance, workspace / 'instance.json')
         log = workspace / 'solver.log'
         try:
             with log.open('w') as output:
-                job = subprocess.run(sandbox_command(workspace, slug), stdout=output,
-                                     stderr=subprocess.STDOUT, timeout=60, check=False)
+                job = subprocess.run(sandbox_command(workspace, slug, time_limit), stdout=output,
+                                     stderr=subprocess.STDOUT, timeout=time_limit, check=False)
             report['seconds'] = round(time.monotonic() - started, 3)
             if job.returncode != 0:
                 with log.open() as output:
@@ -231,15 +255,18 @@ def evaluate_case(code, slug, case, folder, *, official):
             report['peak_rss_kib'] = int(resource)
             solution = workspace / 'solution.json'
             shutil.copyfile(solution, folder / 'solution.json')
-            report['objective'] = check_result(slug, instance, solution, folder, label, official)
+            report['objective'] = check_result(slug, instance, solution, folder, label, official,
+                                               checker=checker, validate_solution=validate_solution)
             report['feasible'] = True
-        except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired:
+            report.update(feasible=False, error=f'Exceeded a local {time_limit}-second execution or checker limit')
+        except (OSError, KeyError, TypeError, ValueError) as error:
             report.update(feasible=False, error=str(error)[:1700])
     return report
 
 
 def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, official,
-                     attempt_limit, schema_prompt, schema_support, schema_binding):
+                     attempt_limit, schema_prompt, schema_support, schema_binding, schema_incumbent):
     folder.mkdir()
     instruction = ('Implement solve(instance, time_limit_s) -> dict in Python 3. '
                    'Return one complete implementation in a Python code block. '
@@ -266,6 +293,7 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
         problem += '\nSchema example: ' + SCHEMA_EXAMPLES[slug]
     messages = [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': problem}]
     attempts = []
+    baseline = incumbent_kernel(schema_incumbent.read_text()) if schema_incumbent else None
     for number in range(1, attempt_limit + 1):
         attempt = folder / f'attempt-{number}'
         attempt.mkdir()
@@ -277,7 +305,7 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
         support_prompts = [(f'support-{i+1}', prompt) for i, prompt in enumerate(schema_support)]
         if not support_prompts and slug in SUPPORT_PROMPTS:
             support_prompts = [SUPPORT_PROMPTS[slug]]
-        helpers = []
+        helpers = [baseline] if baseline is not None else []
         for name, support_prompt in support_prompts if mode == 'schema' else ():
             support_messages = [{'role': 'system', 'content': 'Return one Python function only.'},
                                 {'role': 'user', 'content': support_prompt}]
@@ -393,7 +421,7 @@ def revise_block(slug, cases, endpoint, budget, attempt, output, *, span, notes)
     old = ''.join(lines[start - 1:end])
     indent = re.match(r'[ \t]*', lines[start - 1]).group()
     messages = [{'role': 'system', 'content': 'Return only the replacement Python statements in a code block. '
-                  'Do not add a function, imports, a return statement or surrounding code.'},
+                  'Keep the outer scope unchanged and omit any surrounding code.'},
                 {'role': 'user', 'content': f'{notes}\n\nOld block:\n```python\n{textwrap.dedent(old)}\n```'}]
     save_json(output / 'prompt.json', messages)
     raw, metrics = generate(endpoint, messages, budget)
@@ -434,6 +462,8 @@ def main():
                         help='Replacement helper prompt for one schema problem, repeatable')
     parser.add_argument('--schema-binding', choices=tuple(ALTERNATE_BINDINGS),
                         help='Use a compatible alternate input binding for a replacement prompt')
+    parser.add_argument('--schema-incumbent', type=Path,
+                        help='Expose a previously generated solve_bound as baseline_bound')
     parser.add_argument('--official', action='store_true', help='Use signed-in portal cases')
     parser.add_argument('--problem', action='append', choices=tuple(SCHEMA_RECIPES))
     parser.add_argument('--repair-attempt', type=Path, help='Failed attempt directory for patch mode')
@@ -450,6 +480,8 @@ def main():
     if args.schema_binding and (not args.schema_prompt or
                                 args.problem != [ALTERNATE_BINDINGS[args.schema_binding][0]]):
         parser.error('--schema-binding requires a replacement prompt for the matching problem')
+    if args.schema_incumbent and (args.mode != 'schema' or not args.schema_prompt or args.schema_binding):
+        parser.error('--schema-incumbent requires a replacement prompt with the same input binding')
     if args.mode == 'patch' and (not args.repair_attempt or not args.official or len(args.problem or []) != 1):
         parser.error('patch mode requires --repair-attempt, --official and exactly one --problem')
     if args.line_span and (args.mode != 'patch' or not args.repair_notes):
@@ -511,13 +543,16 @@ def main():
                                             official=args.official, attempt_limit=args.attempts,
                                             schema_prompt=args.schema_prompt.read_text() if args.schema_prompt else None,
                                             schema_support=[path.read_text() for path in args.schema_support],
-                                            schema_binding=args.schema_binding)
+                                            schema_binding=args.schema_binding, schema_incumbent=args.schema_incumbent)
     summary = {'mode': args.mode, 'official': args.official,
                'seconds': round(time.monotonic() - started, 3),
                'schema_sha256': hashlib.sha256(SCHEMA_SOURCE.encode()).hexdigest(),
                'thinking_budget': THINK_TOKENS,
                'completion_limit_per_attempt': args.tokens, 'schema_examples': args.schema_examples,
                'attempt_limit': args.attempts,
+               'incumbent_source': str(args.schema_incumbent) if args.schema_incumbent else None,
+               'incumbent_sha256': (hashlib.sha256(args.schema_incumbent.read_bytes()).hexdigest()
+                                    if args.schema_incumbent else None),
                'problems': results}
     failed = any(not case['feasible'] for attempts in results.values() for attempt in attempts
                  for case in attempt['cases'])

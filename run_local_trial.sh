@@ -4,6 +4,10 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 model=${1:?Provide a local GGUF path followed by trial options}
 shift
+runner=run_practice.py
+if [[ ${1:-} == --bundle ]]; then
+    runner=run_unseen.py
+fi
 
 release=.local/toolchain/b13728
 binary_dir="$PWD/$release/llama-b13728-bin-ubuntu-cuda-12.8-x64/llama-b13728"
@@ -49,7 +53,7 @@ for _ in {1..30}; do
         exit 1
     fi
     if curl -fsS --max-time 2 http://127.0.0.1:8077/health >/dev/null 2>&1; then
-        .venv/bin/python run_practice.py "$@"
+        FRONTIEROR_MODEL_NAME=$(basename -- "$model") .venv/bin/python "$runner" "$@"
         exit
     fi
     sleep 1

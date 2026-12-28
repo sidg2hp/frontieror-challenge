@@ -36,7 +36,7 @@ All values below are from organizer checkers run on the laptop. The reference co
 | Large divisible pickup and delivery | 17,662 | 14,535 | 13,986 |
 | Tiny divisible pickup and delivery | 948 | 948 | 948 |
 
-Inventory improved through a search over express orders. The model generated the FIFO pricing and policy search separately. For divisible pickup and delivery, it packed delivery and pickup stops separately, then matched groups with a linear assignment while preserving every stop. The large route improved 17.7% and ended 3.9% above the benchmark incumbent. Further objective work should target large orienteering and facility location, with mixed regular and express ordering still needed for the synthetic inventory gap.
+Inventory improved through a search over express orders. The model generated the FIFO pricing and policy search separately. For divisible pickup and delivery, it packed delivery and pickup stops separately, then matched groups with a linear assignment while preserving every stop. The large route improved 17.7% and ended 3.9% above the benchmark incumbent. The synthetic inventory gap still needs mixed regular and express ordering.
 
 The selected replay passed 12 official and three synthetic cases in 40.763 seconds. Most of that time was spent on the two dial-a-ride instances at about 18.16 seconds each. The largest observed solver process used about 76 MiB RSS. The 67,425-byte archive has 24 entries, exactly `solve.py`, `solver.py` and `practice_schema.py` for each problem. The source hashes and ZIP integrity agree with the checked replay. Evidence is in `.local/runs/20261228-190417-replay/`. These timings use the laptop sandbox and the practice time limit.
 
@@ -48,11 +48,51 @@ The selected solver manifest is `.local/practice/practice-solvers.json`. To repl
   --solver-manifest .local/practice/practice-solvers.json --archive
 ```
 
+## Run the unattended workflow on an unseen problem
+
+Put the problem manifest, instance files and a trusted checker in one local directory. The manifest contains `slug`, `statement`, `direction` (`minimize` or `maximize`), `instance_schema`, `solution_schema`, and `checker` (a relative Python path). Use JSON Schema Draft 2020-12, or set `schema_dialect` to `annotated` for the portal's annotated examples. Set `time_limit_s` to the per-case limit when it differs from 60 seconds. Provide `development` and `holdout` lists of objects with an `id`, an `instance` path, and an optional numeric `reference`. Reserve cases before generation and keep them out of the statement and development files.
+
+The checker runs on the host with `--instance_path`, `--solution_path` and `--result_path`. It writes a JSON report with a boolean `feasible`, a `violations` list on failure, and preferably a `computed_objective_value` on success. Use an organizer checker or an independently verified local checker. Treat the loose annotated schema as a type check and use the checker to enforce dimensions and optimization constraints.
+
+```bash
+uv pip install --python .venv/bin/python jsonschema==4.26.0
+bash run_local_trial.sh .local/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf \
+  --bundle .local/practice/unseen/bottleneck-synthetic/problem.json \
+  --attempts 3 --tokens 1200
+```
+
+The runner chooses a generic recipe from the statement, generates locally, and sends only development excerpts and diagnostics into the repair loop. It ranks tried candidates by feasible development coverage, then objective and runtime. It saves the selected source and its SHA-256 before it reads a held-out instance. Each run records the prompts, responses, witness checks, and resources under `.local/runs/`. A bundle whose selected solver passes all supplied cases gets its own candidate ZIP. A failed holdout remains in the report and does not trigger another generation.
+
+The synthetic bottleneck assignment passed its development case and both held-out feasibility checks. The holdout costs were 81 and 96 against exact references of 20 and 35. The public quadratic knapsack and balanced graph bisection each failed the development and holdout feasibility checks. A repeat with three attempts per family and a 10-second per-case limit reproduced those failures. Its development errors included a list indexed by a NumPy mask, overweight selections and a broken subset-sum backtrack. The synthetic run is `.local/runs/20261229-000702-unseen-a6d4ii35/`. The public repeat is `.local/runs/20261229-000804-unseen-mk2649ge/`.
+
+## Orienteering and facility location follow-up
+
+| Case | Direction | Previous | Selected | Local reference |
+|---|---|---:|---:|---:|
+| Orienteering, official large | Max | 14,160 | 14,916 | 17,388 |
+| Orienteering, official tiny | Max | 287 | 287 | 287 |
+| Orienteering, reserved large | Max | 7,574 | 8,419 | 9,528 |
+| Facility location, official large | Min | 72,133.49 | 64,623.87 | 63,727.53 |
+| Facility location, official tiny | Min | 84,141.98 | 74,954.38 | 74,706.09 |
+| Facility location, reserved large | Min | 69,049.21 | 54,428.75 | 54,529.76 |
+
+The orienteering solver removes groups of stops from its best route, shortens the route, and reinserts feasible stops. The facility solver preserves the greedy feasible allocation, solves transportation recourse with SciPy HiGHS for every demand scenario, and drops unused facilities. Both retain a feasible incumbent during improvement. The reserved large instances were opened after the comparison script saved the chosen source and hash. Both families improved on those instances, and the published reference for facility location is a benchmark incumbent. [Pinned benchmark data](https://huggingface.co/datasets/frontieror/FrontierOR/tree/ef42a2eac13595453f986d9df0b62e86e75ab596)
+
+The comparison reports are `.local/runs/20261229-000717-comparison-z44n1b7d/summary.json` and `.local/runs/20261229-000800-comparison-qq14iamp/summary.json`. The original manifest remains available for reproducing the previous results. The promoted manifest `.local/practice/transfer-tuned-solvers.json` replays the two frozen solver copies.
+
+The full replay passed all 12 official cases and all three synthetic siblings in 52.522 seconds. Against the previous replay, three objectives improved and the other 12 matched. Large orienteering took 3.525 seconds versus 1.168 previously. Large facility location took 9.042 seconds versus 0.617 previously. The highest observed solver memory was 125 MiB RSS. The 69,648-byte archive has the expected 24 files and matches the checked solver, schema and entry-point sources. The replay report and ZIP are in `.local/runs/20261229-000836-replay/`.
+
+```bash
+.venv/bin/python -m unittest -v test_practice_schema test_unseen
+.venv/bin/python run_practice.py --mode replay --official \
+  --solver-manifest .local/practice/transfer-tuned-solvers.json --archive
+```
+
 ## Work required for a prize attempt
 
 1. **Retain feasible incumbents under new conditions.** Every problem needs a checked feasible solution before improvement starts. Both public dial-a-ride cases now pass. Its initial search still needs a broader test on tight schedules and the shorter time class. Return the strongest completed incumbent and exit before the deadline. The judge awards zero for rejected and timed-out cases. [Scoring](https://frontieror-challenge.com/docs/main/scoring)
-2. **Improve the largest remaining measured gaps.** Large orienteering earns 14,160 versus a reference of 17,388. Facility location remains about 13% above the references on both cases. Add route improvement after construction and improve stochastic facility openings and recourse allocations. Retain changes only when every case for that family still passes. Compare with the reference, record runtime, and use fresh synthetic siblings before drawing conclusions about transfer.
-3. **Build for new problem statements.** Practice-specific bindings and guided repairs currently make up much of the workflow. Build schema extraction and validation for unseen inputs, select reusable recipes from problem structure, generate adversarial fixtures, and automate patching and incumbent selection. Replay several previously unseen families at a fixed inference budget. The shuttle's failed first pass is evidence that one familiar formulation and a small example are insufficient. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
+2. **Improve the largest remaining measured gaps.** Large orienteering still earns 14,916 against a reference of 17,388. Large facility location is 1.4% above its official-case reference and the recourse pass takes more time. Measure additional route neighborhoods and trade the marginal objective gain against judge time. Keep testing mixed inventory decisions and divisible route construction with new cases.
+3. **Improve cold feasibility and objective quality.** The unattended schema, generation, checking and selection path is in place. Extend coverage with multiple development sizes per family, reusable validated solver primitives and new external holdouts. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
 4. **Rehearse packaging and the judge contract.** Check a full archive under the official image's dependency versions, the three time classes and the 2 vCPU / 4 GB limits. Add an offline archive smoke test and a preflight for the official entry point. Try a portal practice submission only with authorization and before 30 December at 10:29 am IST. Qualification starts 4 January at 10:30 am IST. [Submission format](https://frontieror-challenge.com/docs/main/submission-format) · [Schedule](https://frontieror-challenge.com/)
 5. **Build a weekly qualification workflow.** Process all ten problems in each round, submit an early complete archive, and use the scored feedback to decide which objective improvements are worth a subsequent slot. Track both private-instance score and runtime share across all four rounds. Finalists need a repeatable autonomous workflow on new final problems and the framework source. Stage 1 allows edits to generated algorithms, and Stage 2 requires autonomy. The detailed final rules are due 1 February. [Contest FAQ](https://frontieror-challenge.com/faq)
 
