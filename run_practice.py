@@ -17,10 +17,12 @@ import time
 from urllib.request import Request, urlopen
 
 from practice_cases import (
-    BASELINE_RECIPES, CONTRACT_RECIPES, RECIPES, SCHEMA_EXAMPLES, STATEMENTS,
+    BASELINE_RECIPES, CONTRACT_RECIPES, RECIPES, SCHEMA_EXAMPLES, SCHEMA_RECIPES, STATEMENTS,
+    FLOW_PATH_PROMPT, ROUTE_SEED_PROMPT, STOCK_PRICE_PROMPT,
     flow_fixture, orienteering_fixture, stock_fixture,
 )
 from practice_inventory import check_stock, stock_fixture_reference
+from practice_schema import bind, validate_witness
 
 
 ROOT = Path(__file__).resolve().parent
@@ -28,6 +30,10 @@ BENCHMARK = ROOT / '.local/practice/benchmark/tasks'
 OFFICIAL = ROOT / '.local/practice/official'
 PYTHON = ROOT / '.venv/bin/python'
 KEY_FILE = ROOT / '.local/toolchain/server.key'
+SCHEMA_SOURCE = (ROOT / 'practice_schema.py').read_text()
+SUPPORT_PROMPTS = {'stocksim2026': ('price', STOCK_PRICE_PROMPT),
+                   'fischetti1998': ('seed', ROUTE_SEED_PROMPT),
+                   'barnhart2000': ('path', FLOW_PATH_PROMPT)}
 THINK_TOKENS = int(os.environ.get('FRONTIEROR_THINK_TOKENS', '0'))
 MEASUREMENT_WRAPPER = """import resource
 from pathlib import Path
@@ -45,6 +51,14 @@ def save_json(path, value):
 def extract_code(response):
     opening = re.match(r'^\s*```(?:python)?[^\S\n]*\n', response)
     return response[opening.end():].split('```', 1)[0] if opening else response
+
+
+def contract_solver(slug, kernel):
+    return (kernel.rstrip() + '\n\n\ndef solve(instance, time_limit_s):\n'
+            '    from practice_schema import bind, validate_witness\n'
+            f'    arguments = bind({slug!r}, instance)\n'
+            '    result = solve_bound(**arguments, time_limit_s=time_limit_s)\n'
+            f'    return validate_witness({slug!r}, arguments, result)\n')
 
 
 def official_reference(slug, instance):
@@ -193,6 +207,7 @@ def evaluate_case(code, slug, case, folder, *, official):
         (workspace / 'solver.py').write_text(code)
         (workspace / 'launch.py').write_text(MEASUREMENT_WRAPPER)
         shutil.copyfile(ROOT / 'solve_entry.py', workspace / 'solve.py')
+        (workspace / 'practice_schema.py').write_text(SCHEMA_SOURCE)
         shutil.copyfile(instance, workspace / 'instance.json')
         log = workspace / 'solver.log'
         try:
@@ -208,8 +223,8 @@ def evaluate_case(code, slug, case, folder, *, official):
             resource = (workspace / 'resource.txt').read_text().splitlines()[-1]
             report['peak_rss_kib'] = int(resource)
             solution = workspace / 'solution.json'
-            report['objective'] = check_result(slug, instance, solution, folder, label, official)
             shutil.copyfile(solution, folder / 'solution.json')
+            report['objective'] = check_result(slug, instance, solution, folder, label, official)
             report['feasible'] = True
         except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
             report.update(feasible=False, error=str(error)[:1700])
@@ -226,7 +241,13 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
                    'Standard library, NumPy, SciPy and NetworkX are available. '
                    'Use no stdin, filesystem or network. Return feasible results within '
                    'the time budget and calculate the objective from the returned decisions.')
-    if mode == 'baseline':
+    if mode == 'schema':
+        instruction = instruction.replace('solve(instance, time_limit_s)', 'solve_bound(...)')
+        problem = SCHEMA_RECIPES[slug]
+        for path, label, _ in cases:
+            arguments = bind(slug, json.loads(path.read_text()))
+            save_json(folder / f'{label}-arguments.json', arguments)
+    elif mode == 'baseline':
         problem = BASELINE_RECIPES[slug]
     else:
         problem = STATEMENTS[slug]
@@ -243,7 +264,18 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
         save_json(attempt / 'prompt.json', messages)
         raw, metrics = generate(endpoint, messages, budget)
         (attempt / 'response.txt').write_text(raw)
-        code = extract_code(raw)
+        kernel = extract_code(raw)
+        implementation = kernel
+        if mode == 'schema' and slug in SUPPORT_PROMPTS:
+            name, support_prompt = SUPPORT_PROMPTS[slug]
+            support_messages = [{'role': 'system', 'content': 'Return one Python function only.'},
+                                {'role': 'user', 'content': support_prompt}]
+            save_json(attempt / f'{name}-prompt.json', support_messages)
+            support, support_metrics = generate(endpoint, support_messages, budget)
+            (attempt / f'{name}-response.txt').write_text(support)
+            metrics[f'{name}_generation'] = support_metrics
+            kernel = extract_code(support).rstrip() + '\n\n\n' + kernel
+        code = contract_solver(slug, kernel) if mode == 'schema' else kernel
         (attempt / 'solver.py').write_text(code)
         fingerprint = hashlib.sha256(code.encode()).hexdigest()
         try:
@@ -266,7 +298,7 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
                   'and the output shape before writing code. Keep changes focused.\n'
                   f'First failing check:\n{details}\n\n'
                   f'Read the problem and required method:\n{problem}\n\n'
-                  f'Previous implementation:\n```python\n{code}\n```')
+                  f'Previous implementation:\n```python\n{implementation}\n```')
         if metrics['finish_reason'] == 'length':
             messages[-1]['content'] += (
                 '\nThe previous response ran out of tokens. Use a simpler method and '
@@ -340,24 +372,50 @@ def revise_function(slug, cases, endpoint, budget, attempt, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mode', choices=('recipe', 'direct', 'contract', 'baseline', 'patch'), required=True)
+    parser.add_argument('--mode', choices=('recipe', 'direct', 'contract', 'baseline', 'patch',
+                                          'schema', 'replay'), required=True)
     parser.add_argument('--tokens', type=int, default=1900)
     parser.add_argument('--schema-examples', action='store_true')
     parser.add_argument('--official', action='store_true', help='Use signed-in portal cases')
     parser.add_argument('--problem', action='append', choices=tuple(STATEMENTS))
     parser.add_argument('--repair-attempt', type=Path, help='Failed attempt directory for patch mode')
+    parser.add_argument('--solver', action='append', default=[], metavar='SLUG=PATH',
+                        help='Generated solver file to evaluate in replay mode')
     args = parser.parse_args()
     if args.mode == 'patch' and (not args.repair_attempt or not args.official or len(args.problem or []) != 1):
         parser.error('patch mode requires --repair-attempt, --official and exactly one --problem')
+    solvers = {}
+    for entry in args.solver:
+        slug, _, path = entry.partition('=')
+        if slug not in STATEMENTS or slug in solvers or not Path(path).is_file():
+            parser.error(f'Invalid replay solver: {entry}')
+        solvers[slug] = Path(path)
+    if args.mode == 'replay' and (not solvers or not args.official or args.problem):
+        parser.error('replay mode requires --official and --solver entries in place of --problem')
+    if args.mode != 'replay' and solvers:
+        parser.error('--solver is available in replay mode')
+    problems = solvers or args.problem or tuple(STATEMENTS)
+    if args.mode == 'schema' and any(slug not in SCHEMA_RECIPES for slug in problems):
+        parser.error('schema mode requires a supported pilot problem')
     output = ROOT / '.local/runs' / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.mode}"
     output.mkdir(parents=True)
-    problems = args.problem or tuple(STATEMENTS)
     cases = prepare_cases(output, args.official, problems)
     started = time.monotonic()
     results = {}
     for slug in problems:
         endpoint = 'http://127.0.0.1:8077/v1/chat/completions'
-        if args.mode == 'patch':
+        if args.mode == 'replay':
+            folder = output / slug
+            folder.mkdir()
+            code = solvers[slug].read_text()
+            (folder / 'solver.py').write_text(code)
+            rows = [evaluate_case(code, slug, case, folder / case[1], official=True)
+                    for case in cases[slug]]
+            results[slug] = [{'solver_file': str(solvers[slug]),
+                              'solver_sha256': hashlib.sha256(code.encode()).hexdigest(),
+                              'cases': rows}]
+            print(slug, 'replay', rows, flush=True)
+        elif args.mode == 'patch':
             results[slug] = [revise_function(slug, cases[slug], endpoint, args.tokens,
                                             args.repair_attempt, output)]
         else:
@@ -366,11 +424,16 @@ def main():
                                             official=args.official)
     summary = {'mode': args.mode, 'official': args.official,
                'seconds': round(time.monotonic() - started, 3),
+               'schema_sha256': hashlib.sha256(SCHEMA_SOURCE.encode()).hexdigest(),
                'thinking_budget': THINK_TOKENS,
                'completion_limit_per_attempt': args.tokens, 'schema_examples': args.schema_examples,
                'problems': results}
     save_json(output / 'summary.json', summary)
     print(f"Trial took {summary['seconds']} s. Results: {output / 'summary.json'}", flush=True)
+    if args.mode == 'replay' and any(not case['feasible']
+                                     for attempts in results.values() for attempt in attempts
+                                     for case in attempt['cases']):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

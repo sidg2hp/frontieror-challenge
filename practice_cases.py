@@ -172,6 +172,90 @@ BASELINE_RECIPES = {
     ),
 }
 
+SCHEMA_RECIPES = {
+    'stocksim2026': (
+        'Implement solve_bound(decision_nodes, item_count, scenarios, time_limit_s). '
+        'The separately defined function price_path(initial, demand, lost, hold, expire) '
+        'is already available and returns an integer cost for one scenario record. '
+        'Each element s in scenarios is exactly those five arguments in that order. '
+        'Compute total by summing price_path(*s) over all scenarios. Make regular '
+        'and express separate zero matrices with decision_nodes rows and item_count '
+        'columns. Return {"objective_value": total, "regular": regular, "express": express}. '
+        'Do not redefine price_path or inspect the scenario records.'
+    ),
+    'fischetti1998': (
+        'Implement solve_bound(depot, budget, cities, prizes, travel, time_limit_s). '
+        'Inputs: cities is list[int], prizes is list[float], travel is list[list[float]]. '
+        'City IDs directly index both lists. A function seed_tour(depot, cities, travel) '
+        'is defined elsewhere. Call it to get (tour, cost), a feasible [depot,a,b,depot] '
+        'with exact total cost. Do not rewrite the seed function. Set unused to cities minus tour. '
+        'While time remains, reset best score to -inf and best move to None at the top of the loop. '
+        'Then scan each unused city c and each edge at position i from '
+        'tour[i] to tour[i+1]. Compute delta=travel[tour[i]][c]+travel[c][tour[i+1]]-'
+        'travel[tour[i]][tour[i+1]]. If cost+delta<=budget, score=prizes[c]/(2+max(delta,0)). '
+        'Track the best feasible (score, city, position, delta) for this scan. '
+        'Insert the winning city at position+1, remove it from unused and add '
+        'its delta to the cost. Break only if no feasible insertion exists or time is up. '
+        'Return {"tour": tour, "visited_nodes": tour[:-1], "edges": list of consecutive '
+        'edge pairs, "objective_value": sum of prizes of tour[:-1]}. Keep the source short.'
+    ),
+    'barnhart2000': (
+        'Implement solve_bound(arcs, requests, time_limit_s), built-in Python only. '
+        'arcs is a list of (arc_id, tail, head, capacity, unit_cost) tuples, '
+        'requests a list of (commodity_id, origin, destination, demand, reject_unit_cost). '
+        'Build adj[tail] as a list of (arc_id, head, unit_cost) tuples. A helper '
+        'shortest_path(adj, origin, destination, demand, residual) is defined elsewhere. '
+        'It returns (unit_cost, ordered arc-ID list), or (inf, []) when unroutable. '
+        'Do not rewrite the helper. Try several seeded orders of requests. For each order '
+        'start with a fresh residual {arc_id: capacity}, and total=0. For every request, '
+        'call the helper with that same residual. If path unit_cost<reject_unit_cost, '
+        'subtract its demand from residual on each returned arc ID and add demand*unit_cost '
+        'to total. Otherwise reject and add demand*reject_unit_cost to total. '
+        'Save the rows and total from the cheapest ordering. Respect a monotonic deadline. '
+        'For each request emit one dict with commodity_id, rejected (bool), and path_arcs. '
+        'Use the ordered list of integer arc IDs from the helper as path_arcs. Rejection '
+        'uses []. The adapter fills arc endpoints. Return {"objective_value": best_cost, '
+        '"commodities": best_rows}. Keep code short.'
+    ),
+}
+
+STOCK_PRICE_PROMPT = (
+    'Write the single function price_path(initial, demand, lost, hold, expire) -> int. '
+    'initial is a nonempty list of integer quantities for one item, oldest bucket first. '
+    'demand is a list of integer requests for successive days. The three costs are ints. '
+    'Copy initial into stock at the beginning. Set cost to zero. For each requested '
+    'quantity in demand, set remaining to requested. Iterate over stock indices from '
+    'oldest to youngest. Sell min(remaining, stock[index]), decrement stock[index] '
+    'and remaining by those sold units. After that inner loop add lost * remaining. '
+    'Then save expired = stock.pop(0) and add expire * expired. Add hold * sum(stock), '
+    'and append a zero to stock. After all days add expire * sum(stock) and return cost. '
+    'No purchases or new stock are allowed. Examples: price_path([1,2],[1],8,1,2) '
+    'returns 6 and price_path([1,2],[5],8,1,2) returns 16.'
+)
+
+ROUTE_SEED_PROMPT = (
+    'Write only def seed_tour(depot, cities, travel). First filter depot out of cities. '
+    'Use only the filtered list for both a and b. Minimize the sum '
+    'travel[depot][a]+travel[a][b]+travel[b][depot] over distinct pairs a,b. '
+    'At the end use the exact return shape: return [depot, a, b, depot], cost. '
+    'The first return value is a mutable LIST and will be changed by the caller. '
+    'Example: when depot=1 and the winning pair is 2,3, return ([1,2,3,1], total_cost). '
+    'No extra functions, comments or code after the return.'
+)
+
+FLOW_PATH_PROMPT = (
+    'Write one Python function shortest_path(adj, origin, destination, demand, residual). '
+    'adj maps each node to outgoing (arc_id, head, unit_cost) tuples; use adj.get(node, []). '
+    'residual maps arc IDs to capacity. All unit costs are nonnegative. Use heapq to run '
+    'Dijkstra starting with (0, origin, ()) in the heap. Entries are (distance, node, '
+    'tuple of arc IDs used in order). Maintain a settled node set. When you pop the '
+    'destination return (distance, list(path)). Expand each node at most once. Unpack each '
+    'outgoing arc as arc_id, head, edge_cost. If residual[arc_id] >= demand, push '
+    'distance+edge_cost, head, and path with that arc ID appended. Do not overwrite distance '
+    'with a single edge cost. Return (float("inf"), []) if no '
+    'path exists. Include the heapq import. Do not mutate residual or adj.'
+)
+
 
 def orienteering_fixture():
     coordinates = [(0, 0), (1, 1), (2, 0), (2, 2), (4, 2), (4, 0)]

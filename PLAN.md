@@ -6,6 +6,8 @@ Research checked 27 December 2026. All clock times below are IST. See [research 
 
 Main Track registration is confirmed by the entrant. All 12 official practice instances and eight organizer checkers are saved locally. See [local evaluation](FEASIBILITY.md) for setup, inputs, and measured results.
 
+The schema-validation pilot cleared all four official cases and three synthetic siblings on the laptop. The expanded eight-problem evaluation is the next milestone. Retain one additional family as a holdout for measuring transfer and compare objective quality as well as feasibility. [Pilot results](FEASIBILITY.md#schema-validation-and-objective-improvement)
+
 ## Scope and constraints
 
 - The initial laptop trial is approved. Expand to all eight problems after the trial demonstrates reliable generation across the pilot families.
