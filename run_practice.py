@@ -15,14 +15,16 @@ import textwrap
 import threading
 import time
 from urllib.request import Request, urlopen
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from practice_cases import (
     BASELINE_RECIPES, CONTRACT_RECIPES, RECIPES, SCHEMA_EXAMPLES, SCHEMA_RECIPES, STATEMENTS,
-    FLOW_PATH_PROMPT, ROUTE_SEED_PROMPT, STOCK_PRICE_PROMPT,
+    DIAL_MODEL_PROMPT, FACILITY_ALLOCATION_PROMPT, FLOW_PATH_PROMPT, ROUTE_SEED_PROMPT,
+    STOCK_PRICE_PROMPT,
     flow_fixture, orienteering_fixture, stock_fixture,
 )
 from practice_inventory import check_stock, stock_fixture_reference
-from practice_schema import bind, validate_witness
+from practice_schema import ALTERNATE_BINDINGS, bind
 
 
 ROOT = Path(__file__).resolve().parent
@@ -31,9 +33,12 @@ OFFICIAL = ROOT / '.local/practice/official'
 PYTHON = ROOT / '.venv/bin/python'
 KEY_FILE = ROOT / '.local/toolchain/server.key'
 SCHEMA_SOURCE = (ROOT / 'practice_schema.py').read_text()
+ENTRY_SOURCE = (ROOT / 'solve_entry.py').read_text()
 SUPPORT_PROMPTS = {'stocksim2026': ('price', STOCK_PRICE_PROMPT),
                    'fischetti1998': ('seed', ROUTE_SEED_PROMPT),
-                   'barnhart2000': ('path', FLOW_PATH_PROMPT)}
+                   'barnhart2000': ('path', FLOW_PATH_PROMPT),
+                   'bodur2017': ('allocate', FACILITY_ALLOCATION_PROMPT),
+                   'cordeau2006': ('model', DIAL_MODEL_PROMPT)}
 THINK_TOKENS = int(os.environ.get('FRONTIEROR_THINK_TOKENS', '0'))
 MEASUREMENT_WRAPPER = """import resource
 from pathlib import Path
@@ -53,11 +58,12 @@ def extract_code(response):
     return response[opening.end():].split('```', 1)[0] if opening else response
 
 
-def contract_solver(slug, kernel):
+def contract_solver(slug, kernel, binding=None):
     return (kernel.rstrip() + '\n\n\ndef solve(instance, time_limit_s):\n'
+            '    from copy import deepcopy\n'
             '    from practice_schema import bind, validate_witness\n'
-            f'    arguments = bind({slug!r}, instance)\n'
-            '    result = solve_bound(**arguments, time_limit_s=time_limit_s)\n'
+            f'    arguments = bind({(binding or slug)!r}, instance)\n'
+            '    result = solve_bound(**deepcopy(arguments), time_limit_s=time_limit_s)\n'
             f'    return validate_witness({slug!r}, arguments, result)\n')
 
 
@@ -99,6 +105,7 @@ def prepare_cases(folder, official, problems):
     cases['stocksim2026'] = [(synthetic, 'synthetic', stock_fixture_reference(sample))]
     if official:
         for slug in problems:
+            cases.setdefault(slug, [])
             problem = OFFICIAL / slug
             instances = sorted(problem.glob('*instance*.json'))
             if not instances or not (problem / 'feasibility_check.py').is_file():
@@ -206,7 +213,7 @@ def evaluate_case(code, slug, case, folder, *, official):
         workspace = Path(scratch)
         (workspace / 'solver.py').write_text(code)
         (workspace / 'launch.py').write_text(MEASUREMENT_WRAPPER)
-        shutil.copyfile(ROOT / 'solve_entry.py', workspace / 'solve.py')
+        (workspace / 'solve.py').write_text(ENTRY_SOURCE)
         (workspace / 'practice_schema.py').write_text(SCHEMA_SOURCE)
         shutil.copyfile(instance, workspace / 'instance.json')
         log = workspace / 'solver.log'
@@ -231,21 +238,22 @@ def evaluate_case(code, slug, case, folder, *, official):
     return report
 
 
-def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, official):
+def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, official,
+                     attempt_limit, schema_prompt, schema_support, schema_binding):
     folder.mkdir()
     instruction = ('Implement solve(instance, time_limit_s) -> dict in Python 3. '
                    'Return one complete implementation in a Python code block. '
                    'Start with the code immediately and end after it. Omit reasoning, '
                    'comments, docstrings, tests, examples and alternate implementations. '
                    'Prefer a short, reliable initial algorithm over elaborate search. '
-                   'Standard library, NumPy, SciPy and NetworkX are available. '
+                   'Standard library, NumPy, SciPy, NetworkX and OR-Tools are available. '
                    'Use no stdin, filesystem or network. Return feasible results within '
                    'the time budget and calculate the objective from the returned decisions.')
     if mode == 'schema':
         instruction = instruction.replace('solve(instance, time_limit_s)', 'solve_bound(...)')
-        problem = SCHEMA_RECIPES[slug]
+        problem = schema_prompt or SCHEMA_RECIPES[slug]
         for path, label, _ in cases:
-            arguments = bind(slug, json.loads(path.read_text()))
+            arguments = bind(schema_binding or slug, json.loads(path.read_text()))
             save_json(folder / f'{label}-arguments.json', arguments)
     elif mode == 'baseline':
         problem = BASELINE_RECIPES[slug]
@@ -254,11 +262,11 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
         if mode != 'direct':
             recipes = CONTRACT_RECIPES if mode == 'contract' else RECIPES
             problem += '\nSuggested method: ' + recipes[slug]
-    if examples:
+    if examples and slug in SCHEMA_EXAMPLES:
         problem += '\nSchema example: ' + SCHEMA_EXAMPLES[slug]
     messages = [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': problem}]
     attempts = []
-    for number in (1, 2):
+    for number in range(1, attempt_limit + 1):
         attempt = folder / f'attempt-{number}'
         attempt.mkdir()
         save_json(attempt / 'prompt.json', messages)
@@ -266,16 +274,21 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
         (attempt / 'response.txt').write_text(raw)
         kernel = extract_code(raw)
         implementation = kernel
-        if mode == 'schema' and slug in SUPPORT_PROMPTS:
-            name, support_prompt = SUPPORT_PROMPTS[slug]
+        support_prompts = [(f'support-{i+1}', prompt) for i, prompt in enumerate(schema_support)]
+        if not support_prompts and slug in SUPPORT_PROMPTS:
+            support_prompts = [SUPPORT_PROMPTS[slug]]
+        helpers = []
+        for name, support_prompt in support_prompts if mode == 'schema' else ():
             support_messages = [{'role': 'system', 'content': 'Return one Python function only.'},
                                 {'role': 'user', 'content': support_prompt}]
             save_json(attempt / f'{name}-prompt.json', support_messages)
             support, support_metrics = generate(endpoint, support_messages, budget)
             (attempt / f'{name}-response.txt').write_text(support)
             metrics[f'{name}_generation'] = support_metrics
-            kernel = extract_code(support).rstrip() + '\n\n\n' + kernel
-        code = contract_solver(slug, kernel) if mode == 'schema' else kernel
+            helpers.append(extract_code(support).rstrip())
+        if helpers:
+            kernel = '\n\n\n'.join([*helpers, kernel])
+        code = contract_solver(slug, kernel, schema_binding) if mode == 'schema' else kernel
         (attempt / 'solver.py').write_text(code)
         fingerprint = hashlib.sha256(code.encode()).hexdigest()
         try:
@@ -312,7 +325,7 @@ def evaluate_problem(slug, cases, mode, endpoint, budget, examples, folder, *, o
     return attempts
 
 
-def revise_function(slug, cases, endpoint, budget, attempt, output):
+def revise_function(slug, cases, endpoint, budget, attempt, output, *, notes):
     source = (attempt / 'solver.py').read_text()
     previous = json.loads((attempt / 'summary.json').read_text())
     trace_pattern = r'File "/work/solver\.py", line (\d+), in (\w+)'
@@ -338,7 +351,8 @@ def revise_function(slug, cases, endpoint, budget, attempt, output):
             examples[label] = {
                 key: list(value)[:2] for key, value in data.items() if isinstance(value, dict)
             }
-    problem = (f'{STATEMENTS[slug]}\n{SCHEMA_EXAMPLES[slug]}\n'
+    statement = STATEMENTS.get(slug, SCHEMA_RECIPES[slug])
+    problem = (f'{statement}\n{SCHEMA_EXAMPLES.get(slug, "")}\n'
                f"First relevant failure on {result['case']}:\n{result['error']}\n"
                f'Observed nested dictionary keys in both test cases: {examples!r}\n'
                f'Complete implementation for context:\n```python\n{source}\n```\n'
@@ -348,7 +362,8 @@ def revise_function(slug, cases, endpoint, budget, attempt, output):
                'Keep the other functions and solve logic intact. For mapping errors, '
                'check the concrete JSON key representations and use efficient lookups. '
                'Preserve lookups on every observed input format. '
-               'Return no comments or reasoning.')
+               'Return no comments or reasoning.\n'
+               f'Targeted repair instructions: {notes}')
     messages = [{'role': 'system', 'content': 'Return exactly one short Python function in a code block.'},
                 {'role': 'user', 'content': problem}]
     save_json(output / 'prompt.json', messages)
@@ -370,33 +385,100 @@ def revise_function(slug, cases, endpoint, budget, attempt, output):
     return {'attempt': 1, 'solver_sha256': fingerprint, **metrics, 'cases': results}
 
 
+def revise_block(slug, cases, endpoint, budget, attempt, output, *, span, notes):
+    lines = (attempt / 'solver.py').read_text().splitlines(keepends=True)
+    start, end = span
+    if not 1 <= start <= end <= len(lines):
+        raise ValueError('Patch range must be inside the saved solver')
+    old = ''.join(lines[start - 1:end])
+    indent = re.match(r'[ \t]*', lines[start - 1]).group()
+    messages = [{'role': 'system', 'content': 'Return only the replacement Python statements in a code block. '
+                  'Do not add a function, imports, a return statement or surrounding code.'},
+                {'role': 'user', 'content': f'{notes}\n\nOld block:\n```python\n{textwrap.dedent(old)}\n```'}]
+    save_json(output / 'prompt.json', messages)
+    raw, metrics = generate(endpoint, messages, budget)
+    (output / 'response.txt').write_text(raw)
+    snippet = textwrap.dedent(extract_code(raw)).strip('\n')
+    replacement = textwrap.indent(snippet, indent) + '\n'
+    (output / 'old_block.py').write_text(old)
+    (output / 'replacement.py').write_text(replacement)
+    code = ''.join(lines[:start - 1]) + replacement + ''.join(lines[end:])
+    (output / 'solver.py').write_text(code)
+    rows = [evaluate_case(code, slug, case, output / case[1], official=True) for case in cases]
+    return {'attempt': 1, 'solver_sha256': hashlib.sha256(code.encode()).hexdigest(),
+            **metrics, 'cases': rows}
+
+
+def write_archive(output, problems):
+    archive = output / 'submission.zip'
+    with ZipFile(archive, 'x', compression=ZIP_DEFLATED) as bundle:
+        for slug in sorted(problems):
+            bundle.writestr(f'{slug}/solve.py', ENTRY_SOURCE)
+            bundle.writestr(f'{slug}/practice_schema.py', SCHEMA_SOURCE)
+            bundle.write(output / slug / 'solver.py', f'{slug}/solver.py')
+    if archive.stat().st_size > 4_000_000:
+        raise ValueError(f'Archive exceeds the 4 MB limit: {archive}')
+    return {'path': str(archive), 'bytes': archive.stat().st_size,
+            'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('recipe', 'direct', 'contract', 'baseline', 'patch',
                                           'schema', 'replay'), required=True)
     parser.add_argument('--tokens', type=int, default=1900)
+    parser.add_argument('--attempts', type=int, choices=(1, 2), default=2)
     parser.add_argument('--schema-examples', action='store_true')
+    parser.add_argument('--schema-prompt', type=Path, help='Replacement prompt for one schema problem')
+    parser.add_argument('--schema-support', action='append', default=[], type=Path,
+                        help='Replacement helper prompt for one schema problem, repeatable')
+    parser.add_argument('--schema-binding', choices=tuple(ALTERNATE_BINDINGS),
+                        help='Use a compatible alternate input binding for a replacement prompt')
     parser.add_argument('--official', action='store_true', help='Use signed-in portal cases')
-    parser.add_argument('--problem', action='append', choices=tuple(STATEMENTS))
+    parser.add_argument('--problem', action='append', choices=tuple(SCHEMA_RECIPES))
     parser.add_argument('--repair-attempt', type=Path, help='Failed attempt directory for patch mode')
+    parser.add_argument('--repair-notes', default='', help='Additional instructions for the model patch')
+    parser.add_argument('--line-span', nargs=2, type=int, metavar=('START', 'END'),
+                        help='Patch only these inclusive source lines')
     parser.add_argument('--solver', action='append', default=[], metavar='SLUG=PATH',
                         help='Generated solver file to evaluate in replay mode')
+    parser.add_argument('--solver-manifest', type=Path, help='JSON mapping of problem slugs to solver files')
+    parser.add_argument('--archive', action='store_true', help='Package a successful full official replay')
     args = parser.parse_args()
+    if (args.schema_prompt or args.schema_support) and (args.mode != 'schema' or len(args.problem or []) != 1):
+        parser.error('Schema prompt overrides require schema mode and exactly one --problem')
+    if args.schema_binding and (not args.schema_prompt or
+                                args.problem != [ALTERNATE_BINDINGS[args.schema_binding][0]]):
+        parser.error('--schema-binding requires a replacement prompt for the matching problem')
     if args.mode == 'patch' and (not args.repair_attempt or not args.official or len(args.problem or []) != 1):
         parser.error('patch mode requires --repair-attempt, --official and exactly one --problem')
+    if args.line_span and (args.mode != 'patch' or not args.repair_notes):
+        parser.error('--line-span requires patch mode with --repair-notes')
+    if args.solver_manifest and (args.mode != 'replay' or args.solver):
+        parser.error('--solver-manifest requires replay mode and replaces --solver')
+    entries = args.solver
+    if args.solver_manifest:
+        manifest = json.loads(args.solver_manifest.read_text())
+        if not isinstance(manifest, dict) or any(not isinstance(value, str) for value in manifest.values()):
+            parser.error('--solver-manifest must contain a JSON object of solver paths')
+        entries = [f'{slug}={path}' for slug, path in manifest.items()]
     solvers = {}
-    for entry in args.solver:
+    for entry in entries:
         slug, _, path = entry.partition('=')
-        if slug not in STATEMENTS or slug in solvers or not Path(path).is_file():
+        if slug not in SCHEMA_RECIPES or slug in solvers or not Path(path).is_file():
             parser.error(f'Invalid replay solver: {entry}')
         solvers[slug] = Path(path)
     if args.mode == 'replay' and (not solvers or not args.official or args.problem):
         parser.error('replay mode requires --official and --solver entries in place of --problem')
     if args.mode != 'replay' and solvers:
         parser.error('--solver is available in replay mode')
-    problems = solvers or args.problem or tuple(STATEMENTS)
-    if args.mode == 'schema' and any(slug not in SCHEMA_RECIPES for slug in problems):
-        parser.error('schema mode requires a supported pilot problem')
+    if args.archive and (args.mode != 'replay' or set(solvers) != set(SCHEMA_RECIPES)):
+        parser.error('--archive needs an official replay covering every practice problem')
+    default_problems = SCHEMA_RECIPES if args.mode == 'schema' and args.official else STATEMENTS
+    problems = solvers or args.problem or tuple(default_problems)
+    if any(slug not in STATEMENTS for slug in problems
+           if args.mode not in ('schema', 'patch', 'replay') or not args.official):
+        parser.error('Expanded problems require --official in schema, patch or replay mode')
     output = ROOT / '.local/runs' / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.mode}"
     output.mkdir(parents=True)
     cases = prepare_cases(output, args.official, problems)
@@ -416,23 +498,34 @@ def main():
                               'cases': rows}]
             print(slug, 'replay', rows, flush=True)
         elif args.mode == 'patch':
-            results[slug] = [revise_function(slug, cases[slug], endpoint, args.tokens,
-                                            args.repair_attempt, output)]
+            if args.line_span:
+                results[slug] = [revise_block(slug, cases[slug], endpoint, args.tokens,
+                                             args.repair_attempt, output, span=args.line_span,
+                                             notes=args.repair_notes)]
+            else:
+                results[slug] = [revise_function(slug, cases[slug], endpoint, args.tokens,
+                                                args.repair_attempt, output, notes=args.repair_notes)]
         else:
             results[slug] = evaluate_problem(slug, cases[slug], args.mode, endpoint, args.tokens,
                                             args.schema_examples, output / slug,
-                                            official=args.official)
+                                            official=args.official, attempt_limit=args.attempts,
+                                            schema_prompt=args.schema_prompt.read_text() if args.schema_prompt else None,
+                                            schema_support=[path.read_text() for path in args.schema_support],
+                                            schema_binding=args.schema_binding)
     summary = {'mode': args.mode, 'official': args.official,
                'seconds': round(time.monotonic() - started, 3),
                'schema_sha256': hashlib.sha256(SCHEMA_SOURCE.encode()).hexdigest(),
                'thinking_budget': THINK_TOKENS,
                'completion_limit_per_attempt': args.tokens, 'schema_examples': args.schema_examples,
+               'attempt_limit': args.attempts,
                'problems': results}
+    failed = any(not case['feasible'] for attempts in results.values() for attempt in attempts
+                 for case in attempt['cases'])
+    if args.archive and not failed:
+        summary['archive'] = write_archive(output, problems)
     save_json(output / 'summary.json', summary)
     print(f"Trial took {summary['seconds']} s. Results: {output / 'summary.json'}", flush=True)
-    if args.mode == 'replay' and any(not case['feasible']
-                                     for attempts in results.values() for attempt in attempts
-                                     for case in attempt['cases']):
+    if args.mode == 'replay' and failed:
         raise SystemExit(1)
 
 

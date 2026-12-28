@@ -1,6 +1,7 @@
 """Validate the pilot schemas and expose named arguments to generated solvers."""
 
 import math
+from heapq import heapify, heappop, heappush
 
 
 def number(value, path):
@@ -29,6 +30,20 @@ def rows(value, path, height, width):
     return value
 
 
+def stock_paths(demand, days, nodes):
+    paths = []
+    for leaf in range(nodes + 1):
+        node = 0
+        decisions, requests = [], []
+        for shift in reversed(range(days)):
+            decisions.append(node)
+            edge = 2 * node + ((leaf >> shift) & 1)
+            requests.append(demand[edge])
+            node = edge + 1
+        paths.append((decisions, requests))
+    return paths
+
+
 def bind_stock(data):
     days = integer(data['days'], 'days', minimum=1)
     items = array(data['items'], 'items')
@@ -47,18 +62,27 @@ def bind_stock(data):
     costs = [tuple(integer(item[key], f'items[{j}].{key}') for key in ('lost', 'hold', 'expire'))
              for j, item in enumerate(items)]
     rows(demand, 'demand', 2 * nodes, len(items))
-    paths = []
-    for leaf in range(nodes + 1):
-        node = 0
-        requests = []
-        for shift in reversed(range(days)):
-            edge = 2 * node + ((leaf >> shift) & 1)
-            requests.append(demand[edge])
-            node = edge + 1
-        paths.append(requests)
+    paths = stock_paths(demand, days, nodes)
     scenarios = [(buckets, [row[j] for row in path], *costs[j])
-                 for path in paths for j, buckets in enumerate(initial)]
+                 for _, path in paths for j, buckets in enumerate(initial)]
     return {'decision_nodes': nodes, 'item_count': len(items), 'scenarios': scenarios}
+
+
+def bind_stock_express(data):
+    base = bind_stock(data)
+    nodes, items, days = base['decision_nodes'], base['item_count'], data['days']
+    daily = array(data['express_capacity'], 'express_capacity', days)
+    capacities = [integer(daily[(node + 1).bit_length() - 1], 'express capacity')
+                  for node in range(nodes)]
+    stock_items = [(row['initial'], integer(row['pack'], 'pack', minimum=1),
+                    integer(row['volume'], 'volume', minimum=1),
+                    *(integer(row[key], key) for key in ('express', 'lost', 'hold', 'expire')))
+                   for row in data['items']]
+    return {'decision_nodes': nodes, 'item_count': items, 'stock_items': stock_items,
+            'paths': stock_paths(data['demand'], days, nodes), 'capacities': capacities,
+            'quota': integer(data['express_days'], 'express_days'),
+            'fee': integer(data['express_fee'], 'express_fee'),
+            'cold': integer(data['cold_capacity'], 'cold_capacity')}
 
 
 def validate_stock(arguments, result):
@@ -176,6 +200,271 @@ def validate_flow(arguments, result):
             raise ValueError(f'commodity {commodity}: path ends before its destination')
 
 
+def numeric_row(values, path, length):
+    return [number(value, f'{path}[{i}]') for i, value in enumerate(array(values, path, length))]
+
+
+def bind_crew(data):
+    dims = data['dimensions']
+    m = integer(dims['num_rows'], 'num_rows', minimum=1)
+    n = integer(dims['num_cols'], 'num_cols', minimum=1)
+    costs = numeric_row(data['cost_vector'][:n], 'cost_vector', n)
+    columns = array(data['constraint_matrix_A']['columns'][:n], 'columns', n)
+    A = [[0] * n for _ in range(m)]
+    for j, legs in enumerate(columns):
+        for i in array(legs, f'columns[{j}]'):
+            if 0 <= integer(i, 'flight leg') < m:
+                A[i][j] = 1
+    lower, upper = [1] * m, [1] * m
+    if data.get('has_base_constraints'):
+        base = data['base_constraints']
+        count = integer(base['num_constraints'], 'num_constraints')
+        weights = array(base['D_matrix']['rows'], 'D_matrix.rows', count)
+        A.extend(numeric_row(row, 'base weights', n) for row in weights)
+        lower.extend(numeric_row(base['lower_bounds_d1'], 'lower_bounds_d1', count))
+        upper.extend(numeric_row(base['upper_bounds_d2'], 'upper_bounds_d2', count))
+    return {'costs': costs, 'A': A, 'lower': lower, 'upper': upper}
+
+
+def distinct_ids(values, path, allowed):
+    ids = [integer(value, path) for value in array(values, path)]
+    if len(set(ids)) != len(ids) or not set(ids) <= allowed:
+        raise ValueError(f'{path}: duplicate or unknown ID')
+    return ids
+
+
+def validate_crew(arguments, result):
+    number(result['objective_value'], 'objective_value')
+    n = len(arguments['costs'])
+    selected = distinct_ids(result['selected_rotations'], 'selected_rotations', set(range(n)))
+    result['variable_values'] = {str(j): int(j in selected) for j in range(n)}
+
+
+def ordered_records(records, count, path):
+    ordered = sorted(array(records, path, count), key=lambda record: record['id'])
+    if [integer(record['id'], path) for record in ordered] != list(range(count)):
+        raise ValueError(f'{path}: expected zero-based IDs')
+    return ordered
+
+
+def bind_facility(data):
+    nf, nc, ns = (integer(data[key], key, minimum=1)
+                  for key in ('num_facilities', 'num_customers', 'num_scenarios'))
+    facilities = ordered_records(data['facilities'], nf, 'facilities')
+    scenarios = ordered_records(data['scenarios'], ns, 'scenarios')
+    by_facility = [numeric_row(row, 'unit costs', nc)
+                   for row in array(data['transportation_costs'], 'transportation_costs', nf)]
+    return {
+        'capacity': [number(row['capacity'], 'capacity') for row in facilities],
+        'fixed': [number(row['opening_cost'], 'opening_cost') for row in facilities],
+        'cost_by_customer': [list(row) for row in zip(*by_facility, strict=True)],
+        'demand': [numeric_row(row['demands'], 'demands', nc) for row in scenarios],
+        'probability': [number(row['probability'], 'scenario probability') for row in scenarios],
+    }
+
+
+def validate_facility(arguments, result):
+    number(result['objective_value'], 'objective_value')
+    nf = len(arguments['capacity'])
+    nc = len(arguments['cost_by_customer'])
+    opened = distinct_ids(result['open_facilities'], 'open_facilities', set(range(nf)))
+    result['x'] = {str(i): int(i in opened) for i in range(nf)}
+    flows = array(result.pop('shipments'), 'shipments', len(arguments['demand']))
+    shipments = {}
+    for k, records in enumerate(flows):
+        per_scenario = {}
+        for record in array(records, 'scenario shipments'):
+            i, j, quantity = array(record, 'shipment', 3)
+            if integer(i, 'facility') not in opened or integer(j, 'customer') >= nc:
+                raise ValueError(f'shipments[{k}]: unknown customer or closed facility')
+            amount = number(quantity, 'quantity')
+            row = per_scenario.setdefault(str(i), {})
+            if amount < 0 or str(j) in row:
+                raise ValueError(f'shipments[{k}]: negative or duplicate shipment')
+            row[str(j)] = amount
+        shipments[str(k)] = per_scenario
+    result['y'] = shipments
+
+
+def bind_divisible(data):
+    n = integer(data['num_customers'], 'num_customers', minimum=1)
+    customers = sorted(array(data['customers'], 'customers', n), key=lambda customer: customer['id'])
+    if [integer(record['id'], 'customer') for record in customers] != list(range(1, n + 1)):
+        raise ValueError('customers: expected IDs 1 through n')
+    raw_distance = [numeric_row(row, 'distance row', n + 1)
+                    for row in array(data['distance_matrix'], 'distance_matrix', n + 1)]
+    original_ids = [0, *range(1, n + 1), *range(1, n + 1)]
+    return {
+        'delivery': [0] + [integer(record['delivery_demand'], 'delivery') for record in customers],
+        'pickup': [0] + [integer(record['pickup_demand'], 'pickup') for record in customers],
+        'capacity': integer(data['vehicle_capacity'], 'vehicle_capacity', minimum=1),
+        'distance': [[raw_distance[a][b] for b in original_ids] for a in original_ids],
+    }
+
+
+def validate_divisible(arguments, result):
+    n = len(arguments['delivery']) - 1
+    if 'customer_routes' in result:
+        original = array(result.pop('customer_routes'), 'customer_routes')
+        customers = set(range(1, n + 1))
+        result['routes'] = [[0, *(node for i in distinct_ids(route, 'customer route', customers)
+                                  for node in (i, n + i)), 0] for route in original]
+    all_nodes = set(range(1, 2 * n + 1))
+    visited = []
+    detailed = []
+    for route in array(result['routes'], 'routes'):
+        route = array(route, 'route')
+        if len(route) < 3 or route[0] != 0 or route[-1] != 0:
+            raise ValueError('Expected a nonempty closed depot route')
+        visited.extend(distinct_ids(route[1:-1], 'route nodes', all_nodes))
+        stops = []
+        for node in route:
+            cid = node - n if node > n else node
+            role = 'depot' if node == 0 else ('backhaul' if node > n else 'linehaul')
+            stops.append({'node_id': node, 'customer_id': cid, 'entity_type': role,
+                          'delivery': arguments['delivery'][cid] if role == 'linehaul' else 0,
+                          'pickup': arguments['pickup'][cid] if role == 'backhaul' else 0})
+        detailed.append(stops)
+    distinct_ids(visited, 'visited nodes', all_nodes)
+    if set(visited) != all_nodes:
+        raise ValueError('Every linehaul and backhaul node must appear once')
+    result['routes_detailed'] = detailed
+    distance = arguments['distance']
+    result['objective_value'] = math.fsum(distance[a][b] for route in result['routes']
+                                           for a, b in zip(route, route[1:]))
+
+
+def bind_dial(data):
+    n = integer(data['num_users'], 'num_users', minimum=1)
+    count = 2 * n + 2
+    nodes = sorted(array(data['nodes'], 'nodes', count), key=lambda row: row['node_id'])
+    if [integer(row['node_id'], 'node_id') for row in nodes] != list(range(count)):
+        raise ValueError('Expected consecutive node IDs from origin to destination')
+    coords = [(number(row['x'], 'x'), number(row['y'], 'y')) for row in nodes]
+    service = [number(row['service_duration'], 'service_duration') for row in nodes]
+    distance = [[math.hypot(x - a, y - b) for a, b in coords] for x, y in coords]
+    scale = 100_000
+    windows = [(math.ceil(scale * number(row['earliest_time'], 'earliest_time')),
+                math.floor(scale * number(row['latest_time'], 'latest_time'))) for row in nodes]
+    loads = [number(row['load'], 'load') for row in nodes]
+    if any(type(load) is not int for load in loads):
+        raise ValueError('Expected integer passenger counts')
+    return {
+        'vehicles': integer(data['num_vehicles'], 'num_vehicles', minimum=1),
+        'capacity': integer(data['vehicle_capacity'], 'vehicle_capacity', minimum=1),
+        'pairs': [(i, i + n) for i in range(1, n + 1)], 'distance': distance,
+        'loads': loads, 'windows': windows, 'service': service,
+        'cost_ticks': [[round(scale * time) for time in row] for row in distance],
+        'transit': [[math.ceil(scale * (time + service[i])) for time in row]
+                    for i, row in enumerate(distance)],
+        'ride_upper': [math.floor(scale * (number(data['maximum_ride_time'], 'maximum_ride_time')
+                                          + duration)) for duration in service],
+        'span_limit': math.floor(scale * number(data['maximum_route_duration'], 'route duration')),
+        'scale': scale,
+    }
+
+
+def validate_dial(arguments, result):
+    count = arguments['vehicles']
+    finish = len(arguments['distance']) - 1
+    routes = array(result['routes'], 'routes', count)
+    ticks = array(result.pop('ticks'), 'ticks', count)
+    allowed = set(range(1, finish))
+    visited = []
+    times = {}
+    positions = {}
+    for k, route in enumerate(routes):
+        route = array(route, 'route')
+        if len(route) < 2 or route[0] != 0 or route[-1] != finish:
+            raise ValueError('Every route must start and end at its designated depot')
+        visited.extend(distinct_ids(route[1:-1], 'visited node', allowed))
+        positions.update({node: (k, index) for index, node in enumerate(route[1:-1])})
+        time_row = array(ticks[k], 'route ticks', len(route))
+        keys = [f'depot_start_{k}', *(str(node) for node in route[1:-1]), f'depot_end_{k}']
+        for key, tick in zip(keys, time_row):
+            times[key] = integer(tick, 'tick') / arguments['scale']
+    distinct_ids(visited, 'visited nodes', allowed)
+    if set(visited) != allowed:
+        raise ValueError('Every user pickup and drop-off is required')
+    for pickup, dropoff in arguments['pairs']:
+        a, i = positions[pickup]
+        b, j = positions[dropoff]
+        if a != b or i >= j:
+            raise ValueError(f'Pickup {pickup} and drop-off {dropoff} must be ordered on the same route')
+    distance = arguments['distance']
+    result['objective_value'] = math.fsum(distance[a][b] for route in routes
+                                           for a, b in zip(route, route[1:]))
+    result['routes'] = {str(k): route for k, route in enumerate(routes)}
+    result['service_times'] = times
+    result['ride_times'] = {str(i): times[str(j)] - times[str(i)] - arguments['service'][i]
+                            for i, j in arguments['pairs']}
+
+
+def bind_shuttle(data):
+    horizon = integer(data['last_departure'], 'last_departure')
+    arrivals = array(data['arrivals'], 'arrivals')
+    count = len(arrivals[0]['counts'])
+    releases = [[0] * count for _ in range(horizon + 1)]
+    for batch in arrivals:
+        minute = integer(batch['time'], 'arrival time')
+        if minute > horizon:
+            raise ValueError('Arrival is after last departure')
+        counts = rows([batch['counts']], 'counts', 1, count)[0]
+        for j, quantity in enumerate(counts):
+            releases[minute][j] += quantity
+    stops, ride, duration = [], [], []
+    for route in array(data['routes'], 'routes'):
+        route_stops = distinct_ids(route['stops'], 'stops', set(range(count)))
+        stops.append(route_stops)
+        ride.append(rows([route['ride_times']], 'ride_times', 1, len(route_stops))[0])
+        duration.append(integer(route['duration'], 'duration', minimum=1))
+    return {'fleet': integer(data['fleet_size'], 'fleet size', minimum=1),
+            'capacity': integer(data['capacity'], 'capacity', minimum=1),
+            'releases': releases, 'stops': stops, 'ride': ride, 'duration': duration,
+            'wait_weight': integer(data['wait_weight'], 'wait_weight', minimum=1),
+            'ride_weight': integer(data['ride_weight'], 'ride_weight', minimum=1)}
+
+
+def validate_shuttle(arguments, result):
+    slots = array(result.pop('departures'), 'departures')
+    fleet = [(0, vehicle) for vehicle in range(arguments['fleet'])]
+    heapify(fleet)
+    trips = []
+    departure_cost = 0
+    for slot in sorted(slots, key=lambda value: value[0]):
+        t, r, trip_count, loads = array(slot, 'departure', 4)
+        if integer(t, 'departure minute') >= len(arguments['releases']):
+            raise ValueError('Departure after the horizon')
+        if integer(r, 'route') >= len(arguments['stops']):
+            raise ValueError('Unknown shuttle route')
+        remaining_trips = integer(trip_count, 'trip count', minimum=1)
+        remaining = rows([loads], 'loads', 1, len(arguments['stops'][r]))[0].copy()
+        passengers = sum(remaining)
+        capacity = arguments['capacity']
+        if not remaining_trips <= passengers <= remaining_trips * capacity:
+            raise ValueError('Passenger count is inconsistent with the number of trips')
+        departure_cost += sum(quantity * (t * arguments['wait_weight'] + ride * arguments['ride_weight'])
+                              for quantity, ride in zip(remaining, arguments['ride'][r]))
+        for future in reversed(range(remaining_trips)):
+            available, vehicle = heappop(fleet)
+            if available > t:
+                raise ValueError('Aggregate departures exceed the available fleet')
+            room = min(capacity, passengers - future)
+            board = []
+            for j, quantity in enumerate(remaining):
+                taking = min(room, quantity)
+                board.append(taking)
+                room -= taking
+                remaining[j] -= taking
+                passengers -= taking
+            trips.append({'vehicle': vehicle, 'departure': t, 'route': r, 'board': board})
+            heappush(fleet, (t + arguments['duration'][r], vehicle))
+    release_cost = sum(t * arguments['wait_weight'] * sum(row)
+                       for t, row in enumerate(arguments['releases']))
+    result['objective_value'] = departure_cost - release_cost
+    result['trips'] = trips
+
+
 def bind(slug, data):
     try:
         return BINDERS[slug](data)
@@ -200,6 +489,12 @@ def normalize_json(value):
     return value
 
 
-BINDERS = {'stocksim2026': bind_stock, 'fischetti1998': bind_route, 'barnhart2000': bind_flow}
+BINDERS = {'stocksim2026': bind_stock, 'fischetti1998': bind_route, 'barnhart2000': bind_flow,
+           'hoffman1993': bind_crew, 'bodur2017': bind_facility, 'nagy2015': bind_divisible,
+           'cordeau2006': bind_dial, 'wang2019_lmts': bind_shuttle}
+ALTERNATE_BINDINGS = {'stocksim2026-express': ('stocksim2026', bind_stock_express)}
+BINDERS.update({name: binder for name, (_, binder) in ALTERNATE_BINDINGS.items()})
 VALIDATORS = {'stocksim2026': validate_stock, 'fischetti1998': validate_route,
-              'barnhart2000': validate_flow}
+              'barnhart2000': validate_flow, 'hoffman1993': validate_crew,
+              'bodur2017': validate_facility, 'nagy2015': validate_divisible,
+              'cordeau2006': validate_dial, 'wang2019_lmts': validate_shuttle}

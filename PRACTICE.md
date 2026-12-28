@@ -1,0 +1,59 @@
+# FrontierOR practice coverage and prize readiness
+
+## What is in place
+
+- Main Track registration is confirmed. All eight problem bundles, 12 public cases and eight organizer checkers are available locally. Development inference and solver runs use the laptop and free software. [Competition and schedule](https://frontieror-challenge.com/)
+- The local workflow normalizes an instance into typed solver inputs, generates a solver and any helper functions, checks its witness, and runs the organizer checker outside the solver sandbox. It records source hashes, model responses, every reported objective and resource use. The local sandbox runs without network access. [Main Track environment](https://frontieror-challenge.com/docs/main/submission-format)
+- The first three-family pilot passed seven out of seven checks. The first eight-family replay ran all 12 official cases, with 11 passes, plus three passing synthetic siblings. The shuttle family was held out while developing the rest of the workflow. Its frozen first pass failed on a CP-SAT API call. A subsequent feasibility-only dispatch recipe passed. The local logs are `20261228-185235-replay` and `20261228-112227-schema` under `.local/runs/`.
+- The next replay passed all 12 official cases and all three synthetic siblings. Dial-a-ride used a penalized construction search, with every pickup and drop-off still required by the schema adapter and independent checker. The local replay produced a 62,815-byte Main Track ZIP. Neither the official container nor the upload flow has been exercised. The complete baseline replay is `.local/runs/20261228-185622-replay/summary.json`.
+- The local environment now includes OR-Tools 9.15.6755 from the open-source package. The other solver dependencies and both inference models remain local. A clean setup can install the pinned wheel with `uv pip install --python .venv/bin/python ortools==9.15.6755`.
+
+## Baseline objectives
+
+All values below are from organizer checkers run on the laptop. The reference column uses the pinned audited benchmark only when its input matches the portal case. The inventory value is an independently checked two-day exact reference. A published benchmark incumbent can differ from an optimum or the organizer's private scoring reference. [Audited public data](https://huggingface.co/datasets/frontieror/FrontierOR/tree/ef42a2eac13595453f986d9df0b62e86e75ab596)
+
+| Official practice case | Direction | First full replay | Local reference |
+|---|---|---:|---:|
+| Perishable inventory | Min | 129 | 87 |
+| Orienteering, tiny | Max | 287 | 287 |
+| Orienteering, large | Max | 14,160 | 17,388 |
+| Multicommodity flow | Min | 64 | 64 |
+| Airline crew partitioning | Min | 16 | 16 |
+| Facility location, tiny | Min | 84,141.98 | 74,706.09 |
+| Facility location, large | Min | 72,133.49 | 63,727.53 |
+| Divisible pickup and delivery, tiny | Min | 948 | 948 |
+| Divisible pickup and delivery, large | Min | 17,662 | 13,986 |
+| Dial-a-ride, tiny | Min | No assignment | 313.18494 |
+| Dial-a-ride, large | Min | 243.79843 | 243.75044 |
+| Last-mile shuttle, holdout | Min | 24 after coverage repair | — |
+
+## Selected improvements
+
+| Case | Feasible baseline | Improved objective | Local reference |
+|---|---:|---:|---:|
+| Official inventory | 129 | 87 | 87 |
+| Synthetic inventory | 130 | 116 | 96 |
+| Large divisible pickup and delivery | 17,662 | 14,535 | 13,986 |
+| Tiny divisible pickup and delivery | 948 | 948 | 948 |
+
+Inventory improved through a search over express orders. The model generated the FIFO pricing and policy search separately. For divisible pickup and delivery, it packed delivery and pickup stops separately, then matched groups with a linear assignment while preserving every stop. The large route improved 17.7% and ended 3.9% above the benchmark incumbent. Further objective work should target large orienteering and facility location, with mixed regular and express ordering still needed for the synthetic inventory gap.
+
+The selected replay passed 12 official and three synthetic cases in 40.763 seconds. Most of that time was spent on the two dial-a-ride instances at about 18.16 seconds each. The largest observed solver process used about 76 MiB RSS. The 67,425-byte archive has 24 entries, exactly `solve.py`, `solver.py` and `practice_schema.py` for each problem. The source hashes and ZIP integrity agree with the checked replay. Evidence is in `.local/runs/20261228-190417-replay/`. These timings use the laptop sandbox and the practice time limit.
+
+The selected solver manifest is `.local/practice/practice-solvers.json`. To replay it and produce a fresh archive from the same validated code and entry point, run the following from the project directory.
+
+```bash
+.venv/bin/python -m unittest -v test_practice_schema
+.venv/bin/python run_practice.py --mode replay --official \
+  --solver-manifest .local/practice/practice-solvers.json --archive
+```
+
+## Work required for a prize attempt
+
+1. **Retain feasible incumbents under new conditions.** Every problem needs a checked feasible solution before improvement starts. Both public dial-a-ride cases now pass. Its initial search still needs a broader test on tight schedules and the shorter time class. Return the strongest completed incumbent and exit before the deadline. The judge awards zero for rejected and timed-out cases. [Scoring](https://frontieror-challenge.com/docs/main/scoring)
+2. **Improve the largest remaining measured gaps.** Large orienteering earns 14,160 versus a reference of 17,388. Facility location remains about 13% above the references on both cases. Add route improvement after construction and improve stochastic facility openings and recourse allocations. Retain changes only when every case for that family still passes. Compare with the reference, record runtime, and use fresh synthetic siblings before drawing conclusions about transfer.
+3. **Build for new problem statements.** Practice-specific bindings and guided repairs currently make up much of the workflow. Build schema extraction and validation for unseen inputs, select reusable recipes from problem structure, generate adversarial fixtures, and automate patching and incumbent selection. Replay several previously unseen families at a fixed inference budget. The shuttle's failed first pass is evidence that one familiar formulation and a small example are insufficient. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
+4. **Rehearse packaging and the judge contract.** Check a full archive under the official image's dependency versions, the three time classes and the 2 vCPU / 4 GB limits. Add an offline archive smoke test and a preflight for the official entry point. Try a portal practice submission only with authorization and before 30 December at 10:29 am IST. Qualification starts 4 January at 10:30 am IST. [Submission format](https://frontieror-challenge.com/docs/main/submission-format) · [Schedule](https://frontieror-challenge.com/)
+5. **Build a weekly qualification workflow.** Process all ten problems in each round, submit an early complete archive, and use the scored feedback to decide which objective improvements are worth a subsequent slot. Track both private-instance score and runtime share across all four rounds. Finalists need a repeatable autonomous workflow on new final problems and the framework source. Stage 1 allows edits to generated algorithms, and Stage 2 requires autonomy. The detailed final rules are due 1 February. [Contest FAQ](https://frontieror-challenge.com/faq)
+
+The laptop can generate and run the practice solvers. The strongest objection to treating the current result as prize-ready is the dependence on problem-specific tuning. Consistent feasible coverage on unseen families, within the actual judge budgets and with objectives close to strong references, would change that assessment. No submission or leaderboard score is recorded.

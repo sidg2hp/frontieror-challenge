@@ -58,6 +58,64 @@ class PracticeSchemaTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'disconnected'):
             validate_witness('barnhart2000', bound, result)
 
+    def test_divisible_routing_expands_both_visits_to_one_location(self):
+        bound = bind('nagy2015', {
+            'num_customers': 1, 'vehicle_capacity': 8,
+            'customers': [{'id': 1, 'delivery_demand': 4, 'pickup_demand': 7}],
+            'distance_matrix': [[0, 9], [9, 0]],
+        })
+        self.assertEqual(bound['distance'], [[0, 9, 9], [9, 0, 0], [9, 0, 0]])
+        result = validate_witness('nagy2015', bound, {'objective_value': 18, 'routes': [[0, 1, 2, 0]]})
+        self.assertEqual([stop['entity_type'] for stop in result['routes_detailed'][0]],
+                         ['depot', 'linehaul', 'backhaul', 'depot'])
+        with self.assertRaisesRegex(ValueError, 'Every linehaul and backhaul'):
+            validate_witness('nagy2015', bound, {'objective_value': 18, 'routes': [[0, 1, 0]]})
+
+    def test_crew_preserves_weighted_base_rows_and_binary_variables(self):
+        bound = bind('hoffman1993', {
+            'dimensions': {'num_rows': 2, 'num_cols': 2},
+            'cost_vector': [3, 7], 'constraint_matrix_A': {'columns': [[0], [1]]},
+            'has_base_constraints': True,
+            'base_constraints': {'num_constraints': 1, 'D_matrix': {'rows': [[0.5, 1.25]]},
+                                 'lower_bounds_d1': [1.5], 'upper_bounds_d2': [2]},
+        })
+        self.assertEqual(bound['A'], [[1, 0], [0, 1], [0.5, 1.25]])
+        self.assertEqual(bound['lower'], [1, 1, 1.5])
+        self.assertEqual(bound['upper'], [1, 1, 2])
+        witness = validate_witness('hoffman1993', bound,
+                                   {'objective_value': 10, 'selected_rotations': [0, 1]})
+        self.assertEqual(witness['variable_values'], {'0': 1, '1': 1})
+
+    def test_facility_shipments_remain_indexed_by_scenario(self):
+        bound = bind('bodur2017', {
+            'num_facilities': 2, 'num_customers': 1, 'num_scenarios': 2,
+            'facilities': [{'id': 0, 'capacity': 3, 'opening_cost': 1},
+                           {'id': 1, 'capacity': 4, 'opening_cost': 2}],
+            'transportation_costs': [[4], [8]],
+            'scenarios': [{'id': 0, 'probability': 0.3, 'demands': [1]},
+                          {'id': 1, 'probability': 0.7, 'demands': [4]}],
+        })
+        self.assertEqual(bound['cost_by_customer'], [[4, 8]])
+        result = {'objective_value': 18.2, 'open_facilities': [0, 1],
+                  'shipments': [[(0, 0, 1)], [(0, 0, 3), (1, 0, 1)]]}
+        self.assertEqual(validate_witness('bodur2017', bound, result)['y']['1']['1'], {'0': 1})
+        with self.assertRaisesRegex(ValueError, 'shipments'):
+            validate_witness('bodur2017', bound, {**result, 'shipments': [[(0, 0, 1)]]})
+
+    def test_aggregate_shuttle_departures_keep_boarding_and_turnaround(self):
+        bound = bind('wang2019_lmts', {
+            'fleet_size': 2, 'capacity': 2, 'last_departure': 2,
+            'wait_weight': 1, 'ride_weight': 1,
+            'arrivals': [{'time': 0, 'counts': [3]}, {'time': 2, 'counts': [1]}],
+            'routes': [{'stops': [0], 'ride_times': [1], 'duration': 2}],
+        })
+        result = validate_witness('wang2019_lmts', bound, {'departures': [[0, 0, 2, [3]],
+                                                                      [2, 0, 1, [1]]]})
+        self.assertEqual([trip['board'] for trip in result['trips']], [[2], [1], [1]])
+        self.assertEqual(result['objective_value'], 4)
+        with self.assertRaisesRegex(ValueError, 'available fleet'):
+            validate_witness('wang2019_lmts', bound, {'departures': [[0, 0, 2, [3]], [1, 0, 1, [1]]]})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,7 +6,7 @@ Research checked 27 December 2026. All clock times below are IST. See [research 
 
 Main Track registration is confirmed by the entrant. All 12 official practice instances and eight organizer checkers are saved locally. See [local evaluation](FEASIBILITY.md) for setup, inputs, and measured results.
 
-The schema-validation pilot cleared all four official cases and three synthetic siblings on the laptop. The expanded eight-problem evaluation is the next milestone. Retain one additional family as a holdout for measuring transfer and compare objective quality as well as feasibility. [Pilot results](FEASIBILITY.md#schema-validation-and-objective-improvement)
+The schema-validation pilot cleared all four official cases and three synthetic siblings on the laptop. The expanded replay covered all eight problems and passed all 12 official cases. Its shuttle holdout needed a post-check repair. The next milestone is reliable generation on new problem families. [Pilot results](FEASIBILITY.md#schema-validation-and-objective-improvement) · [Expanded results and prize-readiness gaps](PRACTICE.md)
 
 ## Scope and constraints
 
@@ -76,5 +76,5 @@ The last day opens at the preceding Friday's 10:30 am IST reset. Treat Friday ev
 
 ## Open questions
 
-- Full official practice coverage and held-out performance remain unverified. The first two trial phases determine whether to commit to the full attempt.
+- All 12 official practice cases pass locally. Transfer on unseen families and parity with the official execution image remain unverified. The first-pass shuttle holdout failed, and the repaired result is tracked separately.
 - FrontierOR plans to publish the final rules on 1 Feb. Finalist count and final workflow packaging are unresolved. [White paper](https://frontieror-challenge.com/white-paper.pdf)

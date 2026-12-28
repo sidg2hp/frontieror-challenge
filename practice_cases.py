@@ -173,6 +173,80 @@ BASELINE_RECIPES = {
 }
 
 SCHEMA_RECIPES = {
+    'wang2019_lmts': (
+        'Implement solve_bound(fleet, capacity, releases, stops, ride, duration, wait_weight, '
+        'ride_weight, time_limit_s). Use from ortools.sat.python import cp_model. '
+        'T=len(releases) and J=len(releases[0]); releases[t][j] is the passengers arriving '
+        'at minute t for destination j. stops[r][p] is the destination at position p '
+        'on route r; ride[r][p] its ride minutes, and duration[r] the full round trip. '
+        'Use aggregate integer departures x[t,r] in 0..fleet and boards b[t,r,p] '
+        'in 0..fleet*capacity for all t=0..T-1 and every route. Require '
+        'x[t,r] <= sum_p b[t,r,p] <= capacity*x[t,r] using two separate Add calls. '
+        'For each minute now, sum x[t,r] with t <= now < t+duration[r] and bound by fleet. '
+        'For each destination j and minute now, cumulative board counts for route positions '
+        'with stops[r][p]==j and departure t<=now may not exceed cumulative releases. '
+        'At now=T-1 require equality. Minimize sum of each b[t,r,p] times '
+        '(t*wait_weight + ride[r][p]*ride_weight). The omitted constant for full waiting '
+        'cost is sum(t*wait_weight*sum(releases[t]) for t in range(T)). '
+        'Use CpSolver with max_time_in_seconds=time_limit_s and num_search_workers=1. '
+        'For each positive chosen x emit [t,r,x, [b loads by route position]]. Return '
+        '{"objective_value": int(round(solver.ObjectiveValue())) minus the omitted constant, '
+        '"departures": these records}. The adapter assigns vehicles and splits the chosen '
+        'aggregate board counts into individual trips. Use complete code with no placeholders.'
+    ),
+    'cordeau2006': (
+        'Implement solve_bound(vehicles, capacity, pairs, distance, loads, windows, scale, '
+        'service, transit, ride_upper, span_limit, cost_ticks, time_limit_s). '
+        'Call the supplied make_model(vehicles, capacity, pairs, loads, windows, transit, '
+        'ride_upper, span_limit, cost_ticks) and unpack manager, routing, time_dim. '
+        'Do not implement make_model. Import pywrapcp and routing_enums_pb2 from ortools.constraint_solver. '
+        'Make DefaultRoutingSearchParameters with PARALLEL_CHEAPEST_INSERTION and GUIDED_LOCAL_SEARCH. '
+        'Set params.time_limit.seconds = min(18, int(time_limit_s)). SolveWithParameters. '
+        'For each vehicle set index=routing.Start(v). In a while True loop, append node '
+        'manager.IndexToNode(index) to route and assignment.Value(time_dim.CumulVar(index)) '
+        'to route_ticks. Then if routing.IsEnd(index) break. Otherwise advance using '
+        'index=assignment.Value(routing.NextVar(index)). This includes the end tick. '
+        'Return {"routes": routes, "ticks": ticks}. The adapter computes raw route distance '
+        'from the witness and fills the portal dictionaries. Do not compute an objective here.'
+    ),
+    'hoffman1993': (
+        'Implement solve_bound(costs, A, lower, upper, time_limit_s). costs is the vector of '
+        'rotation costs. A is a ready-to-use constraint matrix and lower and upper are its '
+        'row bounds, including any weighted crew-base rows. Choose binary rotation variables '
+        'with from scipy.optimize import Bounds, LinearConstraint, milp. Set '
+        'bounds=Bounds(0, 1), constraints=LinearConstraint(A, lower, upper), '
+        'c=costs, integrality=np.ones(len(costs)), and options={"time_limit": time_limit_s}. '
+        'Bounds must be an actual Bounds object, not a list of pairs. '
+        'Select indices j where result.x[j] exceeds 0.5 and recompute the sum of their costs. '
+        'Return {"objective_value": total, "selected_rotations": chosen_indices}. '
+        'The adapter writes the corresponding binary variable dictionary.'
+    ),
+    'bodur2017': (
+        'Implement solve_bound(capacity, fixed, cost_by_customer, demand, probability, time_limit_s). '
+        'Use all facilities, indices 0..len(capacity)-1. cost_by_customer[j][i] is unit price '
+        'for customer j and facility i. demand is a list of scenarios. '
+        'An existing module-level function allocate(capacity, cost_by_customer, needs) handles '
+        'one scenario and returns its shipment triples (facility, customer, quantity). '
+        'Do not define allocate. Build shipments with a list comprehension over demand, '
+        'calling allocate once for each needs. Thus shipments[k] is the entire list for '
+        'scenario k, even when it is empty. Start the total at sum(fixed). Enumerate shipments '
+        'and for each (i,j,q) in shipments[k] add probability[k]*cost_by_customer[j][i]*q. '
+        'Return {"objective_value": total, "open_facilities": list(range(len(capacity))), '
+        '"shipments": shipments}. Include every facility, even one with no shipments. '
+        'Never determine the open list from the shipment triples. No libraries are needed.'
+    ),
+    'nagy2015': (
+        'Implement solve_bound(delivery, pickup, capacity, distance, time_limit_s). '
+        'delivery and pickup are lists indexed by original customers 0..n, depot 0 has zero '
+        'demand. n=len(delivery)-1. The output uses IDs i for delivery and n+i for pickup. '
+        'distance[a][b] is already expanded to those same IDs, including depot 0. '
+        'One feasible baseline serves each original customer i together on [0,i,n+i,0]. '
+        'Deliver first, then pick up; load never exceeds max(delivery[i],pickup[i]). Include '
+        'both IDs exactly once even when the individual demand is zero. In this route the two '
+        'nondepot visits are co-located. Objective is the sum over all routes of original '
+        'matrix distances over every consecutive leg. Return {"routes": routes, '
+        '"objective_value": total}. The adapter builds per-stop details. No other fields needed.'
+    ),
     'stocksim2026': (
         'Implement solve_bound(decision_nodes, item_count, scenarios, time_limit_s). '
         'The separately defined function price_path(initial, demand, lost, hold, expire) '
@@ -218,6 +292,39 @@ SCHEMA_RECIPES = {
         '"commodities": best_rows}. Keep code short.'
     ),
 }
+
+FACILITY_ALLOCATION_PROMPT = (
+    'Write one function allocate(capacity, cost_by_customer, needs). capacity is a list of '
+    'facility capacities. needs is the list of customer quantities for ONE scenario. '
+    'cost_by_customer[j][i] is cost for customer j at facility i. Copy capacity into available. '
+    'For each j, remaining in enumerate(needs), sort facility indices by cost_by_customer[j][i]. '
+    'Visit them in that order. If remaining is zero break; otherwise ship '
+    'min(available[i], remaining), subtract this quantity from available[i] and remaining, '
+    'and append (i,j,quantity) when quantity > 0. Continue through multiple facilities if needed. '
+    'Return the complete list of triples after all customers. Do not change capacity or needs.'
+)
+
+DIAL_MODEL_PROMPT = (
+    'Write make_model(vehicles, capacity, pairs, loads, windows, transit, ride_upper, span_limit, cost_ticks). '
+    'Import pywrapcp from ortools.constraint_solver. All matrix and window quantities are already integers. '
+    'Let n=len(loads). Use exactly the four-argument overload '
+    'pywrapcp.RoutingIndexManager(n, vehicles, [0]*vehicles, [n-1]*vehicles). '
+    'Create RoutingModel(manager). SetArcCostEvaluatorOfAllVehicles using '
+    'routing.RegisterTransitMatrix(cost_ticks). Use routing.RegisterTransitMatrix(transit) '
+    'for time and routing.RegisterUnaryTransitVector(loads) for load. '
+    'Use routing.AddDimension(time_callback_id, horizon, horizon, False, "Time") where '
+    'horizon=max(hi for lo,hi in windows), and routing.AddDimension(load_callback_id, 0, capacity, True, "Load"). '
+    'Get time_dim = routing.GetDimensionOrDie("Time"). For each node 1..n-2, call '
+    'time_dim.CumulVar(manager.NodeToIndex(node)).SetRange(*windows[node]). For each vehicle v '
+    'set the ranges on time_dim.CumulVar(routing.Start(v)) and time_dim.CumulVar(routing.End(v)) '
+    'using windows[0] and windows[-1]. Call time_dim.SetSpanUpperBoundForVehicle(span_limit,v). '
+    'For each pair p,d, define a=manager.NodeToIndex(p) and b=manager.NodeToIndex(d). '
+    'Call routing.AddPickupAndDelivery(a,b). Define begin=time_dim.CumulVar(a), '
+    'end=time_dim.CumulVar(b). Use routing.solver().Add for each relation: '
+    'routing.VehicleVar(a)==routing.VehicleVar(b), begin<=end, end<=begin+ride_upper[p]. '
+    'Return manager, routing, time_dim. '
+    'Do not search or serialize in make_model. Use positional OR-Tools calls and no other functions.'
+)
 
 STOCK_PRICE_PROMPT = (
     'Write the single function price_path(initial, demand, lost, hold, expire) -> int. '

@@ -2,6 +2,8 @@
 
 The [competition plan](PLAN.md) calls for a local trial before expanding to all eight practice problems. The three pilot families are orienteering, unsplittable multicommodity flow, and perishable replenishment.
 
+The follow-up eight-problem replay and remaining prize-readiness gaps are recorded in [Practice coverage](PRACTICE.md).
+
 ## Evaluation inputs
 
 - The signed-in portal provided 12 official instances and eight organizer checkers. The laptop copy is under `.local/practice/official/<problem-slug>/`, with the JSON files and `feasibility_check.py` in the same folder. All instances parse and all checkers compile. [Practice problems](https://frontieror-challenge.com/problems)
