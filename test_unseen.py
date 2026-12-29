@@ -6,8 +6,10 @@ import unittest
 from unittest.mock import patch
 
 from compare_solvers import quality_delta
-from feasible_primitives import best_fit_bins, capacitated_bisection, capacity_quadratic_selection
-from run_unseen import candidate_rank, make_validator, recipe_for, run_bundle, save_json
+from feasible_primitives import (best_fit_bins, capacitated_bisection, capacity_quadratic_selection,
+                                 dispatch_job_shop, optimize_bisection)
+from run_unseen import (candidate_rank, explicit_job_shop_binding, make_validator, recipe_for,
+                        run_bundle, save_json)
 
 
 class UnseenTest(unittest.TestCase):
@@ -30,6 +32,23 @@ class UnseenTest(unittest.TestCase):
         self.assertEqual(objective, sum(cost for (a, b), cost in zip(edges, costs)
                                         if (a in first) != (b in first)))
 
+    def test_bisection_reconstructs_across_weight_checkpoints(self):
+        weights = [1] * 142
+        first, second, _ = capacitated_bisection(weights, [], [], 71, anchor=141)
+        self.assertEqual(len(first), 71)
+        self.assertEqual(len(second), 71)
+        self.assertIn(141, first)
+        self.assertEqual(sorted(first + second), list(range(142)))
+
+    def test_bisection_improves_a_cut_while_preserving_exact_balance(self):
+        weights = [1] * 6
+        edges = [(0, 2), (0, 4), (2, 4), (1, 3), (1, 5), (3, 5)]
+        costs = [1] * len(edges)
+        first, second, objective = optimize_bisection(weights, edges, costs, 3, 4)
+        self.assertEqual(first, [0, 2, 4])
+        self.assertEqual(second, [1, 3, 5])
+        self.assertEqual(objective, 0)
+
     def test_packing_preserves_original_ids_and_multiplicities(self):
         weights = {7: 6, 23: 4, 42: 5}
         packed = best_fit_bins(list(weights), list(weights.values()), [2, 3, 2], 10)
@@ -40,6 +59,24 @@ class UnseenTest(unittest.TestCase):
                          'bin-packing')
         self.assertEqual(recipe_for({'statement': 'Solve this one-dimensional bin-packing model.'})[0],
                          'bin-packing')
+
+    def test_job_shop_respects_release_precedence_and_shared_machines(self):
+        starts, completions = dispatch_job_shop([[(3, 3), (4, 2)], [(3, 2), (4, 1)]],
+                                                [2, 0], [9, 7], [1, 2])
+        self.assertEqual(starts, [[2, 5], [0, 2]])
+        self.assertEqual(completions, [7, 3])
+
+    def test_job_shop_binding_uses_only_the_supported_witness_shape(self):
+        operation = {'machine': '<int>', 'processing_time': '<int>'}
+        job = {'job_id': '<int>', 'release_date': '<int>', 'due_date': '<int>', 'weight': '<int>',
+               'operations': [operation]}
+        scheduled = {'job_id': '<int>', 'completion_time': '<int>', 'tardiness': '<int>',
+                     'operations': [{'machine': '<int>', 'start_time': '<int>'}]}
+        problem = {'schema_dialect': 'annotated', 'instance_schema': {'jobs': [job]},
+                   'solution_schema': {'objective_value': '<int>', 'schedule': [scheduled]}}
+        self.assertIn("job['due_date']", explicit_job_shop_binding(problem))
+        scheduled['machine_order'] = '<list[int]>'
+        self.assertIsNone(explicit_job_shop_binding(problem))
 
     def test_checks_json_schema_and_portal_annotations(self):
         validate = make_validator({'type': 'object', 'required': ['amount'],

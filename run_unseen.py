@@ -15,7 +15,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from jsonschema import Draft202012Validator, exceptions
 
-from feasible_primitives import best_fit_bins, capacitated_bisection, capacity_quadratic_selection
+from feasible_primitives import (best_fit_bins, capacitated_bisection, capacity_quadratic_selection,
+                                 dispatch_job_shop, optimize_bisection, refine_bisection_swaps)
 from run_practice import ENTRY_SOURCE, ROOT, THINK_TOKENS, evaluate_case, extract_code, generate, save_json
 
 
@@ -36,6 +37,9 @@ SCIPY_API = (
     'per constraint row. For a binary bound use Bounds(0, 1). Put time_limit in options.'
 )
 RECIPES = (
+    ('job-shop', r'\bjob[- ]shop\b',
+     'Dispatch each job\'s next operation at or after both job readiness and machine readiness. '
+     'Update readiness at completion. Tardiness is measured against due dates after scheduling.'),
     ('routing', r'\b(route|routing|depot|tour|vehicle)\b',
      'Build a feasible route first, then use incremental-cost insertion and local moves. '
      'Check capacity, time windows, and the full ordered route before returning.'),
@@ -86,10 +90,11 @@ PRIMITIVES = {
         'are one integer zero or one per item and objective counts both directions of each pair.',
     ),
     'balanced-partition': (
-        r'\bbisection\b', capacitated_bisection,
-        'capacitated_bisection(weights, edges, edge_costs, capacity, anchor=0) returns '
+        r'\bbisection\b', optimize_bisection,
+        'optimize_bisection(weights, edges, edge_costs, capacity, time_limit_s, anchor=0) returns '
         '(anchor_group, other_group, objective). Use the exact graph indexing, pass the '
-        'edge costs in edge order, and pass the required anchor or use the default node zero.',
+        'edge costs in edge order, forward time_limit_s, and pass the required anchor '
+        'or use the default node zero.',
     ),
     'bin-packing': (
         r'\bidentical bins\b|\bone-dimensional bin[- ]packing\b', best_fit_bins,
@@ -99,7 +104,20 @@ PRIMITIVES = {
         'number of bins is len(bins). If the witness uses weights instead of IDs, pass the '
         'weights as both the item_ids and the weights. Map the bins into the exact output fields.',
     ),
+    'job-shop': (
+        r'\bweighted tardiness\b', dispatch_job_shop,
+        'dispatch_job_shop(operations, releases, due_dates, priorities) returns '
+        '(starts, completions) by job-list position. Each operations[j] is the complete '
+        'ordered list of (machine_id, processing_time) pairs. If input operations are JSON '
+        'objects, explicitly build each pair from its fields. Pass the given release and due '
+        'dates directly: never derive them from a factor when the job gives an exact date. '
+        'Each starts[j] gives one start time per operation in the original sequence. Use the '
+        'actual job and machine IDs in the witness. At job position j, compute tardiness as '
+        'max(0, completions[j] - due_dates[j]). Compute the objective using the original '
+        'input priorities[j], even if the output schedule omits weights.',
+    ),
 }
+PRIMITIVE_SUPPORT = {optimize_bisection: (capacitated_bisection, refine_bisection_swaps)}
 
 
 def safe_name(value, label):
@@ -170,7 +188,43 @@ def bind_primitive(code, primitive):
     if not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                and node.func.id == primitive.__name__ for node in ast.walk(functions[0])):
         raise ValueError(f'The solve function must call {primitive.__name__}')
-    return getsource(primitive).rstrip() + '\n\n\n' + code.lstrip()
+    definitions = (*PRIMITIVE_SUPPORT.get(primitive, ()), primitive)
+    sources = [getsource(function).rstrip() for function in definitions]
+    return '\n\n\n'.join([*sources, code.lstrip()])
+
+
+def explicit_job_shop_binding(problem):
+    """Bind a known annotated job-shop schema with directly supplied dates."""
+    if problem.get('schema_dialect') != 'annotated':
+        return None
+    try:
+        job = problem['instance_schema']['jobs'][0]
+        output = problem['solution_schema']
+        scheduled = output['schedule'][0]
+        if (not {'job_id', 'weight', 'release_date', 'due_date'} <= job.keys()
+                or not {'machine', 'processing_time'} <= job['operations'][0].keys()
+                or set(output) != {'objective_value', 'schedule'}
+                or set(scheduled) != {'job_id', 'completion_time', 'tardiness', 'operations'}
+                or set(scheduled['operations'][0]) != {'machine', 'start_time'}):
+            return None
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return None
+    return '''def solve(instance, time_limit_s):
+    jobs = instance['jobs']
+    routing = [[(operation['machine'], operation['processing_time'])
+                for operation in job['operations']] for job in jobs]
+    starts, ends = dispatch_job_shop(routing, [job['release_date'] for job in jobs],
+                                    [job['due_date'] for job in jobs], [job['weight'] for job in jobs])
+    schedule = []
+    objective = 0
+    for job, start_times, end in zip(jobs, starts, ends):
+        tardiness = max(0, end - job['due_date'])
+        objective += job['weight'] * tardiness
+        schedule.append({'job_id': job['job_id'], 'completion_time': end, 'tardiness': tardiness,
+                         'operations': [{'machine': operation['machine'], 'start_time': start}
+                                        for operation, start in zip(job['operations'], start_times)]})
+    return {'objective_value': objective, 'schedule': schedule}
+'''
 
 
 def case_paths(root, entries, seen):
@@ -247,17 +301,21 @@ def run_bundle(manifest, output, attempts, tokens):
         folder = output / f'attempt-{attempt}'
         folder.mkdir()
         primitive = binding[1] if binding else None
-        messages = [{'role': 'system', 'content': BINDING_SYSTEM if primitive else SYSTEM},
-                    {'role': 'user', 'content': prompt}]
-        save_json(folder / 'prompt.json', messages)
-        try:
-            raw, metrics = generate(ENDPOINT, messages, tokens)
-        except OSError as error:
-            save_json(folder / 'generation-error.json', {'error': str(error)})
-            if not candidates:
-                raise
-            print(slug, 'generation stopped; retaining evaluated candidates', flush=True)
-            break
+        known_binding = explicit_job_shop_binding(problem) if attempt == 1 and primitive is dispatch_job_shop else None
+        if known_binding:
+            raw, metrics = known_binding, {'method': 'explicit-schema-binding'}
+        else:
+            messages = [{'role': 'system', 'content': BINDING_SYSTEM if primitive else SYSTEM},
+                        {'role': 'user', 'content': prompt}]
+            save_json(folder / 'prompt.json', messages)
+            try:
+                raw, metrics = generate(ENDPOINT, messages, tokens)
+            except OSError as error:
+                save_json(folder / 'generation-error.json', {'error': str(error)})
+                if not candidates:
+                    raise
+                print(slug, 'generation stopped; retaining evaluated candidates', flush=True)
+                break
         (folder / 'response.txt').write_text(raw)
         generated = extract_code(raw)
         code = generated
