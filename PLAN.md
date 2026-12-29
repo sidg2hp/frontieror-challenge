@@ -76,5 +76,5 @@ The last day opens at the preceding Friday's 10:30 am IST reset. Treat Friday ev
 
 ## Open questions
 
-- All 12 official practice cases pass locally. Two unseen public families failed the unattended workflow, and the synthetic holdout passed with weak objectives. Parity with the official execution image remains unverified.
+- All 12 official practice cases pass in the default official image on the laptop, with unchanged objectives. Reusable primitives fixed feasibility on the four benchmark families after initial failures. Cold coverage outside recognized formulations and solution quality on bisection are still gaps.
 - FrontierOR plans to publish the final rules on 1 Feb. Finalist count and final workflow packaging are unresolved. [White paper](https://frontieror-challenge.com/white-paper.pdf)

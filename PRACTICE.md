@@ -5,7 +5,7 @@
 - Main Track registration is confirmed. All eight problem bundles, 12 public cases and eight organizer checkers are available locally. Development inference and solver runs use the laptop and free software. [Competition and schedule](https://frontieror-challenge.com/)
 - The local workflow normalizes an instance into typed solver inputs, generates a solver and any helper functions, checks its witness, and runs the organizer checker outside the solver sandbox. It records source hashes, model responses, every reported objective and resource use. The local sandbox runs without network access. [Main Track environment](https://frontieror-challenge.com/docs/main/submission-format)
 - The first three-family pilot passed seven out of seven checks. The first eight-family replay ran all 12 official cases, with 11 passes, plus three passing synthetic siblings. The shuttle family was held out while developing the rest of the workflow. Its frozen first pass failed on a CP-SAT API call. A subsequent feasibility-only dispatch recipe passed. The local logs are `20261228-185235-replay` and `20261228-112227-schema` under `.local/runs/`.
-- The next replay passed all 12 official cases and all three synthetic siblings. Dial-a-ride used a penalized construction search, with every pickup and drop-off still required by the schema adapter and independent checker. The local replay produced a 62,815-byte Main Track ZIP. Neither the official container nor the upload flow has been exercised. The complete baseline replay is `.local/runs/20261228-185622-replay/summary.json`.
+- The next replay passed all 12 official cases and all three synthetic siblings. Dial-a-ride used a penalized construction search, with every pickup and drop-off still required by the schema adapter and independent checker. The local replay produced a 62,815-byte Main Track ZIP. The complete baseline replay is `.local/runs/20261228-185622-replay/summary.json`.
 - The local environment now includes OR-Tools 9.15.6755 from the open-source package. The other solver dependencies and both inference models remain local. A clean setup can install the pinned wheel with `uv pip install --python .venv/bin/python ortools==9.15.6755`.
 
 ## Baseline objectives
@@ -61,9 +61,22 @@ bash run_local_trial.sh .local/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf \
   --attempts 3 --tokens 1200
 ```
 
-The runner chooses a generic recipe from the statement, generates locally, and sends only development excerpts and diagnostics into the repair loop. It ranks tried candidates by feasible development coverage, then objective and runtime. It saves the selected source and its SHA-256 before it reads a held-out instance. Each run records the prompts, responses, witness checks, and resources under `.local/runs/`. A bundle whose selected solver passes all supplied cases gets its own candidate ZIP. A failed holdout remains in the report and does not trigger another generation.
+The runner chooses a generic recipe from the statement, generates locally, and sends only development excerpts and diagnostics into the repair loop. For a recognized formulation, the model can generate a small schema binding for a reusable feasibility routine. The runner bundles that routine with the generated source. It ranks tried candidates by feasible development coverage, then objective and runtime. It saves the selected source and its SHA-256 before it reads a held-out instance. Each run records the prompts, responses, witness checks, and resources under `.local/runs/`. A bundle whose selected solver passes all supplied cases gets its own candidate ZIP. A failed holdout remains in the report and does not trigger another generation.
 
-The synthetic bottleneck assignment passed its development case and both held-out feasibility checks. The holdout costs were 81 and 96 against exact references of 20 and 35. The public quadratic knapsack and balanced graph bisection each failed the development and holdout feasibility checks. A repeat with three attempts per family and a 10-second per-case limit reproduced those failures. Its development errors included a list indexed by a NumPy mask, overweight selections and a broken subset-sum backtrack. The synthetic run is `.local/runs/20261229-000702-unseen-a6d4ii35/`. The public repeat is `.local/runs/20261229-000804-unseen-mk2649ge/`.
+The initial synthetic bottleneck assignment passed its development case and both held-out feasibility checks. The holdout costs were 81 and 96 against exact references of 20 and 35. The initial public quadratic knapsack and balanced graph bisection each failed their development and holdout feasibility checks. A repeat with three attempts per family and a 10-second per-case limit reproduced those failures. Its development errors included a list indexed by a NumPy mask, overweight selections and a broken subset-sum backtrack. The synthetic run is `.local/runs/20261229-000702-unseen-a6d4ii35/`. The public repeat is `.local/runs/20261229-000804-unseen-mk2649ge/`.
+
+### Feasibility repairs and transfer tests
+
+The quadratic knapsack now tracks remaining capacity as it inserts items. The bisection routine finds a reachable group weight within both capacity bounds and reconstructs the split. The first frozen bindings passed both development and reserved cases. With those repairs frozen, the fresh Brandão bin-packing trial failed on a SciPy bounds call. A reusable best-fit decreasing routine then passed it. The fresh Delorme trial exposed a recipe selection miss on the hyphenated bin-packing name. After recognizing that name, the existing packing routine passed both families, including one newly reserved large case each. Each retry saw development data only.
+
+| Public problem | Direction | Selected attempt | Held-out objective | Published reference |
+|---|---|---:|---:|---:|
+| Caprara quadratic knapsack | Max | 1 | 483,228 | 483,417 |
+| Armbruster balanced bisection | Min | 1 | 93,983 | 9,245 |
+| Brandão bin packing | Min | 2 | 51 and 51 | 44 and 51 |
+| Delorme bin packing | Min | 1 | 146 and 168 | 135 and 167 |
+
+The final laptop rerun passed four development cases and six reserved cases, each with a 10-second wall limit. The two original repairs are in `.local/runs/20261229-001945-unseen-nlgvwu4g/`. The cold bin-packing trials are in `.local/runs/20261229-002045-unseen-6xfna8b1/` and `.local/runs/20261229-095629-unseen-zf04r0p6/`. The final rerun is in `.local/runs/20261229-095822-unseen-7c17wazd/`. [Pinned benchmark data](https://huggingface.co/datasets/frontieror/FrontierOR/tree/ef42a2eac13595453f986d9df0b62e86e75ab596)
 
 ## Orienteering and facility location follow-up
 
@@ -88,12 +101,27 @@ The full replay passed all 12 official cases and all three synthetic siblings in
   --solver-manifest .local/practice/transfer-tuned-solvers.json --archive
 ```
 
+## Official image rehearsal
+
+The 69,648-byte ZIP passed all 12 public practice cases in FrontierOR's default `python-3.12` Linux amd64 image. The image reported Python 3.12.14, NumPy 2.5.3, SciPy 1.18.1 and OR-Tools 9.15.6755. The local OCI copy matched the registry layers and runtime configuration. The registry manifest was `sha256:c9ba726323f599753fb0f44f463b78f83f4a76bb041926ea66f90d6f03e7ec9b`. The local runner unpacked the unchanged ZIP, exercised its submitted entry points and ran all eight published checkers in that image. It used a 2 CPU quota, 4 GiB without swap, a read-only algorithm mount, and an isolated network namespace. [Main Track image and sandbox](https://frontieror-challenge.com/docs/main/submission-format)
+
+All 12 official objectives matched the earlier laptop replay. The API assigns a 60-second limit to all 12 practice cases. The longest solver run took 18.256 seconds, and solving took 55.496 seconds in total. The archive hash and 24 members matched the earlier replay. The official image report is `.local/runs/20261229-095645-official-image-vb28ww5w/summary.json`. Image verification used local compute and did not consume a contest submission. The private qualification instances and other official time classes have yet to be exercised.
+
+```bash
+.venv/bin/python verify_archive.py \
+  --archive .local/runs/20261229-000836-replay/submission.zip \
+  --rootfs .local/toolchain/official-images/python-3.12/bundle/rootfs \
+  --image-reference public.ecr.aws/c1l9o3a2/sandbox-python-base:3.12 \
+  --image-digest sha256:c9ba726323f599753fb0f44f463b78f83f4a76bb041926ea66f90d6f03e7ec9b \
+  --case-manifest .local/toolchain/official-starter/verified-practice-cases.json
+```
+
 ## Work required for a prize attempt
 
 1. **Retain feasible incumbents under new conditions.** Every problem needs a checked feasible solution before improvement starts. Both public dial-a-ride cases now pass. Its initial search still needs a broader test on tight schedules and the shorter time class. Return the strongest completed incumbent and exit before the deadline. The judge awards zero for rejected and timed-out cases. [Scoring](https://frontieror-challenge.com/docs/main/scoring)
 2. **Improve the largest remaining measured gaps.** Large orienteering still earns 14,916 against a reference of 17,388. Large facility location is 1.4% above its official-case reference and the recourse pass takes more time. Measure additional route neighborhoods and trade the marginal objective gain against judge time. Keep testing mixed inventory decisions and divisible route construction with new cases.
-3. **Improve cold feasibility and objective quality.** The unattended schema, generation, checking and selection path is in place. Extend coverage with multiple development sizes per family, reusable validated solver primitives and new external holdouts. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
-4. **Rehearse packaging and the judge contract.** Check a full archive under the official image's dependency versions, the three time classes and the 2 vCPU / 4 GB limits. Add an offline archive smoke test and a preflight for the official entry point. Try a portal practice submission only with authorization and before 30 December at 10:29 am IST. Qualification starts 4 January at 10:30 am IST. [Submission format](https://frontieror-challenge.com/docs/main/submission-format) · [Schedule](https://frontieror-challenge.com/)
+3. **Improve cold feasibility and objective quality.** Validated primitives fixed the four tested families after feedback, but the first cold packing trials exposed failures in generation and recipe selection. Bisection produces a feasible split with a large objective gap. Test new formulations and introduce quality improvements only after a feasible incumbent is available. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
+4. **Rehearse all judge time classes.** The current archive passed its 60-second practice cases in the official default image. Exercise the 10-second and 300-second classes with representative cases as they become available, and replay each qualification archive locally before submission. Qualification starts 4 January at 10:30 am IST. [Submission format](https://frontieror-challenge.com/docs/main/submission-format) · [Schedule](https://frontieror-challenge.com/)
 5. **Build a weekly qualification workflow.** Process all ten problems in each round, submit an early complete archive, and use the scored feedback to decide which objective improvements are worth a subsequent slot. Track both private-instance score and runtime share across all four rounds. Finalists need a repeatable autonomous workflow on new final problems and the framework source. Stage 1 allows edits to generated algorithms, and Stage 2 requires autonomy. The detailed final rules are due 1 February. [Contest FAQ](https://frontieror-challenge.com/faq)
 
 The laptop can generate and run the practice solvers. The strongest objection to treating the current result as prize-ready is the dependence on problem-specific tuning. Consistent feasible coverage on unseen families, within the actual judge budgets and with objectives close to strong references, would change that assessment. No submission or leaderboard score is recorded.

@@ -1,7 +1,9 @@
-"""Train and freeze a local solver from a problem bundle before testing its holdout."""
+"""Generate and freeze a local solver from a problem bundle before testing its holdout."""
 
 import argparse
+import ast
 import hashlib
+from inspect import getsource
 import json
 import math
 import os
@@ -13,6 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from jsonschema import Draft202012Validator, exceptions
 
+from feasible_primitives import best_fit_bins, capacitated_bisection, capacity_quadratic_selection
 from run_practice import ENTRY_SOURCE, ROOT, THINK_TOKENS, evaluate_case, extract_code, generate, save_json
 
 
@@ -60,12 +63,43 @@ RECIPES = (
      'For small instances enumerate permutations if the given size bound allows it. For larger '
      'ones, search the sorted edge costs for the first threshold admitting a perfect matching. '
      'Compute the largest cost on the selected matching.'),
+    ('bin-packing', r'\bbin[- ]packing\b|\bidentical bins\b|\bpack\b[^.]+\bbins\b',
+     'Create a feasible packing by placing items heaviest first into a bin with enough remaining '
+     'capacity. Open a new bin whenever necessary. Include every required copy in the witness.'),
     ('discrete-model', r'\b(binary|assignment|cover|partition|conflict|schedule|knapsack|integer)\b',
      'Use a simple feasible construction first. For linear constraints, consider a small '
      'integer model. Reconstruct selected IDs from the incumbent and check it. ' + SCIPY_API),
 )
 FALLBACK = ('general', 'Choose the simplest plausible feasible construction or model. Recompute '
             'the objective from the returned decisions and handle empty or boundary cases.')
+BINDING_SYSTEM = (
+    'Write only one Python function def solve(instance, time_limit_s). Use the supplied primitive '
+    'as a function already defined in the same module. Call it with the actual instance fields '
+    'and map its return values into the exact solution fields. Return the function in one Python '
+    'code block. Omit imports, other functions and additional optimization.'
+)
+PRIMITIVES = {
+    'quadratic-selection': (
+        r'\bknapsack\b', capacity_quadratic_selection,
+        'capacity_quadratic_selection(weights, profits, capacity) returns (flags, objective). '
+        'Pass the list of weights and the complete square profit matrix as given. The flags '
+        'are one integer zero or one per item and objective counts both directions of each pair.',
+    ),
+    'balanced-partition': (
+        r'\bbisection\b', capacitated_bisection,
+        'capacitated_bisection(weights, edges, edge_costs, capacity, anchor=0) returns '
+        '(anchor_group, other_group, objective). Use the exact graph indexing, pass the '
+        'edge costs in edge order, and pass the required anchor or use the default node zero.',
+    ),
+    'bin-packing': (
+        r'\bidentical bins\b|\bone-dimensional bin[- ]packing\b', best_fit_bins,
+        'best_fit_bins(item_ids, weights, demands, capacity) returns a list of bins. Each bin '
+        'is a list of the original item IDs, repeated for multiple copies. Pass parallel lists '
+        'of IDs, weights and demands. Use demand 1 for each individually listed item. The '
+        'number of bins is len(bins). If the witness uses weights instead of IDs, pass the '
+        'weights as both the item_ids and the weights. Map the bins into the exact output fields.',
+    ),
+}
 
 
 def safe_name(value, label):
@@ -126,6 +160,17 @@ def make_validator(schema, dialect):
 def recipe_for(problem):
     overview = ' '.join(problem.get(key, '') for key in ('formulation', 'statement')).lower()
     return next(((name, recipe) for name, pattern, recipe in RECIPES if re.search(pattern, overview)), FALLBACK)
+
+
+def bind_primitive(code, primitive):
+    functions = ast.parse(code).body
+    if (len(functions) != 1 or not isinstance(functions[0], ast.FunctionDef) or functions[0].name != 'solve'
+            or functions[0].decorator_list):
+        raise ValueError('Return exactly one undecorated solve function')
+    if not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id == primitive.__name__ for node in ast.walk(functions[0])):
+        raise ValueError(f'The solve function must call {primitive.__name__}')
+    return getsource(primitive).rstrip() + '\n\n\n' + code.lstrip()
 
 
 def case_paths(root, entries, seen):
@@ -189,7 +234,11 @@ def run_bundle(manifest, output, attempts, tokens):
                    f"Input schema: {json.dumps(problem['instance_schema'])}\n"
                    f"Solution schema: {json.dumps(problem['solution_schema'])}\n"
                    f'Truncated development input for concrete field shapes: {sample}\nSuggested method: {recipe}')
-    prompt = base_prompt
+    binding = PRIMITIVES.get(recipe_name)
+    if binding and not re.search(binding[0], problem['statement'], re.IGNORECASE):
+        binding = None
+    binding_prompt = f'{base_prompt}\nAvailable feasibility primitive: {binding[2]}' if binding else ''
+    prompt = binding_prompt or base_prompt
     reports = []
     candidates = []
     anchors = {case: reference for _, case, reference in dev if reference is not None}
@@ -197,7 +246,9 @@ def run_bundle(manifest, output, attempts, tokens):
     for attempt in range(1, attempts + 1):
         folder = output / f'attempt-{attempt}'
         folder.mkdir()
-        messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': prompt}]
+        primitive = binding[1] if binding else None
+        messages = [{'role': 'system', 'content': BINDING_SYSTEM if primitive else SYSTEM},
+                    {'role': 'user', 'content': prompt}]
         save_json(folder / 'prompt.json', messages)
         try:
             raw, metrics = generate(ENDPOINT, messages, tokens)
@@ -208,11 +259,23 @@ def run_bundle(manifest, output, attempts, tokens):
             print(slug, 'generation stopped; retaining evaluated candidates', flush=True)
             break
         (folder / 'response.txt').write_text(raw)
-        code = extract_code(raw)
+        generated = extract_code(raw)
+        code = generated
+        build_error = None
+        if primitive:
+            try:
+                code = bind_primitive(generated, primitive)
+            except (SyntaxError, ValueError) as error:
+                build_error = str(error)
         fingerprint = hashlib.sha256(code.encode()).hexdigest()
         (folder / 'solver.py').write_text(code)
-        rows = evaluate(code, slug, dev, folder / 'development', checker, validate_solution, time_limit)
-        report = {'attempt': attempt, 'solver_sha256': fingerprint, 'generation': metrics, 'cases': rows}
+        if build_error:
+            rows = [{'case': name, 'reference_objective': reference, 'feasible': False,
+                     'error': build_error} for _, name, reference in dev]
+        else:
+            rows = evaluate(code, slug, dev, folder / 'development', checker, validate_solution, time_limit)
+        report = {'attempt': attempt, 'solver_sha256': fingerprint, 'generation': metrics,
+                  'primitive': primitive.__name__ if primitive else None, 'cases': rows}
         save_json(folder / 'summary.json', report)
         reports.append(report)
         candidates.append(code)
@@ -228,20 +291,22 @@ def run_bundle(manifest, output, attempts, tokens):
         diagnostics.append(diagnostic)
         diagnostic_prompt = '\n'.join(dict.fromkeys(diagnostics))
         if repeated or attempt + 1 == attempts:
+            binding = None
             prompt = (f'{base_prompt}\nPrevious development failures:\n{diagnostic_prompt}\n'
                       'Start a fresh implementation focused on feasibility. Prefer standard Python '
                       'and a deterministic construction. Use the exact witness fields and indices. '
                       'Skip optional optimization. Return a complete solver.')
         else:
-            prompt = (f'{base_prompt}\nPrevious code:\n```python\n{code[:5000]}\n```\n'
+            prompt = (f'{binding_prompt if binding else base_prompt}\n'
+                      f'Previous code:\n```python\n{generated[:5000]}\n```\n'
                       f'Development failure:\n{diagnostic_prompt}\n'
-                      'Correct this failure in a complete module. Verify the APIs and witness shapes.')
+                      'Correct the failure and verify the exact fields and witness shapes.')
 
     index = max(range(len(reports)), key=lambda i: candidate_rank(reports[i]['cases'], direction, anchors))
     chosen = candidates[index]
     frozen = {'attempt': index + 1, 'solver_sha256': reports[index]['solver_sha256'],
               'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
-              'recipe': recipe_name}
+              'recipe': recipe_name, 'primitive': reports[index]['primitive']}
     (output / 'solver.py').write_text(chosen)
     save_json(output / 'selection.json', frozen)
 
