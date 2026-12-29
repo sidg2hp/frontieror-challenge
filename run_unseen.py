@@ -15,8 +15,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from jsonschema import Draft202012Validator, exceptions
 
-from feasible_primitives import (best_fit_bins, capacitated_bisection, capacity_quadratic_selection,
-                                 dispatch_job_shop, optimize_bisection, refine_bisection_swaps)
+from feasible_primitives import (active_job_shop, best_fit_bins, capacitated_bisection,
+                                 capacity_quadratic_selection, dispatch_job_shop, optimize_bisection,
+                                 optimize_job_shop, polish_job_shop, refine_bisection_swaps)
 from run_practice import ENTRY_SOURCE, ROOT, THINK_TOKENS, evaluate_case, extract_code, generate, save_json
 
 
@@ -105,19 +106,22 @@ PRIMITIVES = {
         'weights as both the item_ids and the weights. Map the bins into the exact output fields.',
     ),
     'job-shop': (
-        r'\bweighted tardiness\b', dispatch_job_shop,
-        'dispatch_job_shop(operations, releases, due_dates, priorities) returns '
+        r'\bweighted tardiness\b', optimize_job_shop,
+        'optimize_job_shop(operations, releases, due_dates, priorities, time_limit_s) returns '
         '(starts, completions) by job-list position. Each operations[j] is the complete '
         'ordered list of (machine_id, processing_time) pairs. If input operations are JSON '
         'objects, explicitly build each pair from its fields. Pass the given release and due '
-        'dates directly: never derive them from a factor when the job gives an exact date. '
+        'dates directly: never derive them from a factor when the job gives an exact date. Forward time_limit_s. '
         'Each starts[j] gives one start time per operation in the original sequence. Use the '
         'actual job and machine IDs in the witness. At job position j, compute tardiness as '
         'max(0, completions[j] - due_dates[j]). Compute the objective using the original '
         'input priorities[j], even if the output schedule omits weights.',
     ),
 }
-PRIMITIVE_SUPPORT = {optimize_bisection: (capacitated_bisection, refine_bisection_swaps)}
+PRIMITIVE_SUPPORT = {
+    optimize_bisection: (capacitated_bisection, refine_bisection_swaps),
+    optimize_job_shop: (dispatch_job_shop, active_job_shop, polish_job_shop),
+}
 
 
 def safe_name(value, label):
@@ -213,8 +217,9 @@ def explicit_job_shop_binding(problem):
     jobs = instance['jobs']
     routing = [[(operation['machine'], operation['processing_time'])
                 for operation in job['operations']] for job in jobs]
-    starts, ends = dispatch_job_shop(routing, [job['release_date'] for job in jobs],
-                                    [job['due_date'] for job in jobs], [job['weight'] for job in jobs])
+    starts, ends = optimize_job_shop(routing, [job['release_date'] for job in jobs],
+                                     [job['due_date'] for job in jobs], [job['weight'] for job in jobs],
+                                     time_limit_s)
     schedule = []
     objective = 0
     for job, start_times, end in zip(jobs, starts, ends):
@@ -301,7 +306,7 @@ def run_bundle(manifest, output, attempts, tokens):
         folder = output / f'attempt-{attempt}'
         folder.mkdir()
         primitive = binding[1] if binding else None
-        known_binding = explicit_job_shop_binding(problem) if attempt == 1 and primitive is dispatch_job_shop else None
+        known_binding = explicit_job_shop_binding(problem) if attempt == 1 and primitive is optimize_job_shop else None
         if known_binding:
             raw, metrics = known_binding, {'method': 'explicit-schema-binding'}
         else:

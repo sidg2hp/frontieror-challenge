@@ -213,3 +213,127 @@ def dispatch_job_shop(operations, releases, due_dates, priorities):
         if len(starts[job]) == len(operations[job]):
             active.remove(job)
     return starts, available
+
+
+def active_job_shop(operations, releases, due_dates, priorities, rule, offsets):
+    """Build an active schedule by resolving the earliest-finishing machine conflict."""
+    starts = [[] for _ in operations]
+    available = list(releases)
+    remaining = [sum(duration for _, duration in job) for job in operations]
+    active = {job for job, sequence in enumerate(operations) if sequence}
+    machine_ready = {}
+
+    def priority(option):
+        job, _, duration, earliest = option
+        weight = max(1, priorities[job])
+        slack = due_dates[job] - earliest - remaining[job]
+        scores = (slack / weight, slack, remaining[job] / weight,
+                  due_dates[job] / weight, duration / weight, earliest)
+        return scores[rule] + offsets[job], earliest, job
+
+    while active:
+        options = []
+        for job in active:
+            machine, duration = operations[job][len(starts[job])]
+            earliest = max(available[job], machine_ready.get(machine, 0))
+            options.append((job, machine, duration, earliest))
+        pivot = min(options, key=lambda op: (op[2] + op[3], op[0]))
+        cutoff = pivot[2] + pivot[3]
+        conflicts = (op for op in options if op[1] == pivot[1] and (op[3] < cutoff or op == pivot))
+        job, machine, duration, start = min(conflicts, key=priority)
+        starts[job].append(start)
+        available[job] = machine_ready[machine] = start + duration
+        remaining[job] -= duration
+        if len(starts[job]) == len(operations[job]):
+            active.remove(job)
+    return starts, available
+
+
+def polish_job_shop(operations, releases, due_dates, priorities, incumbent, cost, deadline):
+    """Try a bounded CP-SAT search with the feasible schedule as a complete hint."""
+    from collections import defaultdict
+    import time
+
+    from ortools.sat.python import cp_model
+
+    model = cp_model.CpModel()
+    horizon = max(releases, default=0) + sum(duration for job in operations for _, duration in job)
+    machines = defaultdict(list)
+    positions = []
+    ends = []
+    terms = []
+    for job, sequence in enumerate(operations):
+        if time.monotonic() + 0.2 >= deadline:
+            return incumbent
+        start_times = []
+        end = releases[job]
+        for op, (machine, duration) in enumerate(sequence):
+            start = model.new_int_var(releases[job], horizon - duration, f'start_{job}_{op}')
+            model.add(start >= end)
+            machines[machine].append(model.new_fixed_size_interval_var(start, duration, f'op_{job}_{op}'))
+            model.add_hint(start, incumbent[0][job][op])
+            start_times.append(start)
+            end = start + duration
+        positions.append(start_times)
+        ends.append(end)
+        tardiness = model.new_int_var(0, max(0, horizon - due_dates[job]), f'late_{job}')
+        model.add(tardiness >= end - due_dates[job])
+        model.add_hint(tardiness, max(0, incumbent[1][job] - due_dates[job]))
+        terms.append(priorities[job] * tardiness)
+    for intervals in machines.values():
+        model.add_no_overlap(intervals)
+    objective = sum(terms)
+    model.add(objective <= cost)
+    model.minimize(objective)
+
+    remaining = deadline - time.monotonic()
+    if remaining < 0.2:
+        return incumbent
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = remaining
+    solver.parameters.num_workers = 2
+    solver.parameters.random_seed = 17
+    if solver.solve(model) not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+        return incumbent
+    return [[solver.value(start) for start in job] for job in positions], [solver.value(end) for end in ends]
+
+
+def optimize_job_shop(operations, releases, due_dates, priorities, time_limit_s):
+    """Keep the best feasible schedule from dispatch rules and time-bounded search."""
+    import random
+    import time
+
+    start = time.monotonic()
+    deadline = start + min(6.0, max(0.0, time_limit_s - 1.25))
+    best = dispatch_job_shop(operations, releases, due_dates, priorities)
+
+    def objective(schedule):
+        return sum(weight * max(0, end - due) for weight, end, due in zip(priorities, schedule[1], due_dates))
+
+    best_cost = objective(best)
+    if best_cost == 0 or time.monotonic() >= deadline:
+        return best
+
+    durations = [duration for job in operations for _, duration in job]
+    variation = sum(durations) / max(1, len(durations)) / 2
+    rng = random.Random(17)
+    dispatch_deadline = min(deadline, start + 0.85)
+    for attempt in range(36):
+        if time.monotonic() >= dispatch_deadline:
+            break
+        offsets = ([0] * len(operations) if attempt < 6 else
+                   [rng.uniform(-variation, variation) for _ in operations])
+        trial = active_job_shop(operations, releases, due_dates, priorities, attempt % 6, offsets)
+        cost = objective(trial)
+        if cost < best_cost:
+            best, best_cost = trial, cost
+
+    integral_data = all(type(value) is int for value in (*releases, *due_dates, *priorities, *durations))
+    if best_cost > 0 and integral_data and time.monotonic() + 0.4 < deadline:
+        try:
+            trial = polish_job_shop(operations, releases, due_dates, priorities, best, best_cost, deadline)
+        except (ImportError, OverflowError):
+            return best
+        if objective(trial) < best_cost:
+            best = trial
+    return best

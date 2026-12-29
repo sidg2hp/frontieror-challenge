@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from compare_solvers import quality_delta
 from feasible_primitives import (best_fit_bins, capacitated_bisection, capacity_quadratic_selection,
-                                 dispatch_job_shop, optimize_bisection)
+                                 dispatch_job_shop, optimize_bisection, optimize_job_shop)
 from run_unseen import (candidate_rank, explicit_job_shop_binding, make_validator, recipe_for,
                         run_bundle, save_json)
 
@@ -65,6 +65,15 @@ class UnseenTest(unittest.TestCase):
                                                 [2, 0], [9, 7], [1, 2])
         self.assertEqual(starts, [[2, 5], [0, 2]])
         self.assertEqual(completions, [7, 3])
+
+    def test_job_shop_reduces_tardiness_without_losing_its_incumbent(self):
+        inputs = ([[(3, 10)], [(3, 2)]], [0, 1], [5, 3], [1, 20])
+        baseline = dispatch_job_shop(*inputs)
+        self.assertEqual(optimize_job_shop(*inputs, 0), baseline)
+        # Leave time for the dispatch portfolio and skip CP-SAT on this small regression.
+        starts, completions = optimize_job_shop(*inputs, 1.6)
+        self.assertEqual(starts, [[3], [1]])
+        self.assertEqual(completions, [13, 3])
 
     def test_job_shop_binding_uses_only_the_supported_witness_shape(self):
         operation = {'machine': '<int>', 'processing_time': '<int>'}

@@ -96,6 +96,17 @@ The first generated binding passed all five cases at a 10-second limit. The prio
 
 The newly reserved Bierwirth job shop failed its first unattended run on solver API and witness errors. A local reasoning-model retry passed on its third attempt using a serial construction, with held-out costs of 286,179 and 260,595. The runner now dispatches competing operations from a feasible schedule when the annotated schema matches its job-shop binding. It reads release dates and due dates directly and respects precedence and machine availability. This path ran without inference. It passed development and all three held-out cases, including a third large case reserved after freezing the binding. Objectives were 56,578, 60,632 and 63,851 against references of 31,805, 30,402 and 28,244. The fresh run demonstrated a feasible fallback and exposed a separate tardiness gap. Evidence is in `.local/runs/20261229-155154-unseen-mmvp0vl7/bundle-2/`, `.local/runs/20261229-155644-unseen-hrymiscc/bundle-1/` and `.local/runs/20261229-155902-unseen-p_hmq76g/bundle-1/`.
 
+### Job-shop objective improvement
+
+The existing dispatch remains the first feasible incumbent. A portfolio of active schedules chooses operations using slack, remaining processing time, due dates and weights. A bounded two-worker CP-SAT search starts from the best schedule and can replace it only with a lower-cost feasible schedule. The optimizer budgets up to six seconds and retains the incumbent if search does not return an improvement. All four previously seen cases became development cases for this phase. Their costs fell from 4,925, 56,578, 60,632 and 63,851 to 2,197, 31,892, 30,677 and 30,763.
+
+| Fresh Bierwirth case | Dispatch cost | Improved cost | Published reference | Solver time |
+|---|---:|---:|---:|---:|
+| Large 1 | 64,252 | 34,171 | 30,880 | 6.230 s |
+| Large 2 | 65,975 | 31,807 | 31,916 | 6.177 s |
+
+The two large cases were downloaded after freezing the selected solver and its archive hash. Both archives passed the published checker on both cases in the organizer's image with a 10-second limit. The new solver lowered costs by 46.8% and 51.8%. The dispatch alone took at most 0.265 seconds on these inputs. The references are published benchmark incumbents. The development record and standalone candidate ZIP are in `.local/runs/20261229-223543-unseen-dgtqpy6t/bundle-1/`. The held-out comparison is in `.local/runs/job-shop-holdouts-ysdpqnpt/`. [Pinned benchmark data](https://huggingface.co/datasets/frontieror/FrontierOR/tree/ef42a2eac13595453f986d9df0b62e86e75ab596)
+
 ## Orienteering and facility location follow-up
 
 | Case | Direction | Previous | Selected | Local reference |
@@ -129,6 +140,8 @@ The same 12 inputs all passed in the official image with locally imposed limits 
 
 The revised facility solver keeps completed transportation allocations and reuses the feasible incumbent for unfinished scenarios. The new ZIP passed the 12 official inputs and three synthetic siblings on the laptop. It then passed 12 out of 12 in the official image at each of the three budgets. At 10 seconds, large facility cost fell from 72,133.49 to 68,033.15, a 5.7% improvement. The 60- and 300-second objectives matched the previous ZIP. The new manifest is `.local/practice/time-class-tuned-solvers.json`. The new ZIP and native replay are in `.local/runs/20261229-155452-replay/`. The image checks are in `.local/runs/20261229-155555-official-image-4cmi1yfc/`, `.local/runs/20261229-155629-official-image-mfk9pocy/` and `.local/runs/20261229-155732-official-image-1d9egh1k/`.
 
+After the job-shop holdout test, the unchanged eight-problem practice ZIP passed all 12 cases again in the official image at their published 60-second limits. All objectives matched the previous 60-second replay. The slowest case took 18.312 seconds. The fresh report is `.local/runs/20261229-223710-official-image-ey45iagv/summary.json`.
+
 ```bash
 .venv/bin/python verify_archive.py \
   --archive .local/runs/20261229-155452-replay/submission.zip \
@@ -142,7 +155,7 @@ The revised facility solver keeps completed transportation allocations and reuse
 
 1. **Retain feasible incumbents under new conditions.** Every problem needs a checked feasible solution before improvement starts. Both public dial-a-ride cases now pass. Its initial search still needs a broader test on tight schedules and the shorter time class. Return the strongest completed incumbent and exit before the deadline. The judge awards zero for rejected and timed-out cases. [Scoring](https://frontieror-challenge.com/docs/main/scoring)
 2. **Improve the largest remaining measured gaps.** Large orienteering still earns 14,916 against a reference of 17,388. Large facility location is 1.4% above its official-case reference and the recourse pass takes more time. Measure additional route neighborhoods and trade the marginal objective gain against judge time. Keep testing mixed inventory decisions and divisible route construction with new cases.
-3. **Improve cold feasibility and objective quality.** The bisection changes improved all five tested cases, and the job-shop fallback recovered feasibility after the first cold trial failed. Job-shop tardiness and cold coverage outside recognized formulations remain gaps. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
+3. **Improve cold feasibility and objective quality.** The bisection changes improved all five tested cases. The job-shop solver recovered feasibility and reduced tardiness on two new holdouts, with a 10.7% gap to the published reference on one. Cold coverage outside recognized formulations remains a gap. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
 4. **Use the released time limits for qualification.** The current archive passed the 60-second practice cases in the official image and passed local 10- and 300-second stress tests on those inputs. Replay each qualification archive locally at the newly released case limits. Qualification starts 4 January at 10:30 am IST. [Submission format](https://frontieror-challenge.com/docs/main/submission-format) · [Schedule](https://frontieror-challenge.com/)
 5. **Build a weekly qualification workflow.** Process all ten problems in each round, submit an early complete archive, and use the scored feedback to decide which objective improvements are worth a subsequent slot. Track both private-instance score and runtime share across all four rounds. Finalists need a repeatable autonomous workflow on new final problems and the framework source. Stage 1 allows edits to generated algorithms, and Stage 2 requires autonomy. The detailed final rules are due 1 February. [Contest FAQ](https://frontieror-challenge.com/faq)
 
