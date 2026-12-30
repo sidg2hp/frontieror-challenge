@@ -130,6 +130,25 @@ The full replay passed all 12 official cases and all three synthetic siblings in
   --solver-manifest .local/practice/transfer-tuned-solvers.json --archive
 ```
 
+### Large orienteering follow-up
+
+The improved solver starts with the verified route and changes it only after checking the exact travel cost and collected prize. It combines vectorized 2-opt, removal and reinsertion, one-for-one visit exchanges, and a budgeted subsequence search over an expanded tour order. It uses NumPy already present in the official image. The native development comparison kept the tiny objective at 287 and the synthetic objective at 17. It raised the known large objective from 14,916 to 15,785 and the previously tested large case from 8,419 to 9,049. The short-budget native trial collected 15,652 on the known large case in 7.732 seconds under a 10-second limit.
+
+| Case | Role | Previous prize | Improved prize | Published reference | New solver time |
+|---|---|---:|---:|---:|---:|
+| Large 1 | Official practice | 14,916 | 15,785 | 17,388 | 12.348 s in the image |
+| Large 2 | Earlier holdout replay | 8,419 | 9,049 | 9,528 | 6.278 s locally |
+| Large 3 | New holdout | 17,294 | 18,783 | 20,169 | 16.501 s in the image |
+| Large 5 | New holdout | 24,646 | 25,352 | 25,982 | 18.412 s in the image |
+
+The two fresh large cases were downloaded after saving the selected solver and archive hashes. Both routes passed the organizer checker in the official image, using 303 and 475 units of their respective travel budgets. The references are benchmark incumbents. Development evidence is in `.local/runs/20261229-224423-comparison-nf31p9s_/` and `.local/runs/orienteering-development-10s-7x5hcg9r/`. The fresh test is in `.local/runs/orienteering-fresh-holdouts-p565rgod/`. The promoted manifest is `.local/practice/orienteering-tuned-solvers.json`. [Pinned benchmark data](https://huggingface.co/datasets/frontieror/FrontierOR/tree/ef42a2eac13595453f986d9df0b62e86e75ab596)
+
+```bash
+.venv/bin/python orienteering_search.py \
+  --incumbent .local/runs/20261229-000717-comparison-z44n1b7d/selected.py \
+  --output .local/practice/orienteering-rebuilt-solver.py
+```
+
 ## Official image rehearsal
 
 The 69,648-byte ZIP passed all 12 public practice cases in FrontierOR's default `python-3.12` Linux amd64 image. The image reported Python 3.12.14, NumPy 2.5.3, SciPy 1.18.1 and OR-Tools 9.15.6755. The local OCI copy matched the registry layers and runtime configuration. The registry manifest was `sha256:c9ba726323f599753fb0f44f463b78f83f4a76bb041926ea66f90d6f03e7ec9b`. The local runner unpacked the unchanged ZIP, exercised its submitted entry points and ran all eight published checkers in that image. It used a 2 CPU quota, 4 GiB without swap, a read-only algorithm mount, and an isolated network namespace. [Main Track image and sandbox](https://frontieror-challenge.com/docs/main/submission-format)
@@ -142,9 +161,11 @@ The revised facility solver keeps completed transportation allocations and reuse
 
 After the job-shop holdout test, the unchanged eight-problem practice ZIP passed all 12 cases again in the official image at their published 60-second limits. All objectives matched the previous 60-second replay. The slowest case took 18.312 seconds. The fresh report is `.local/runs/20261229-223710-official-image-ey45iagv/summary.json`.
 
+The orienteering ZIP changes one solver file and preserves the other 23 archive members byte for byte. It passed all 12 official cases in the organizer image at the published 60-second limits. The large route improved from 14,916 to 15,785 and took 12.348 seconds versus 4.477 previously. The other 11 objectives matched. At a locally imposed 10-second limit in the same image, the new large route collected 15,632 in 7.982 seconds. The archive is `.local/runs/orienteering-practice-tkV2vHHi/submission.zip`. The full replay and short-budget check are in `.local/runs/20261229-224650-official-image-50cb_p28/` and `.local/runs/orienteering-short-image-7jz5dqq9/`.
+
 ```bash
 .venv/bin/python verify_archive.py \
-  --archive .local/runs/20261229-155452-replay/submission.zip \
+  --archive .local/runs/orienteering-practice-tkV2vHHi/submission.zip \
   --rootfs .local/toolchain/official-images/python-3.12/bundle/rootfs \
   --image-reference public.ecr.aws/c1l9o3a2/sandbox-python-base:3.12 \
   --image-digest sha256:c9ba726323f599753fb0f44f463b78f83f4a76bb041926ea66f90d6f03e7ec9b \
@@ -154,7 +175,7 @@ After the job-shop holdout test, the unchanged eight-problem practice ZIP passed
 ## Work required for a prize attempt
 
 1. **Retain feasible incumbents under new conditions.** Every problem needs a checked feasible solution before improvement starts. Both public dial-a-ride cases now pass. Its initial search still needs a broader test on tight schedules and the shorter time class. Return the strongest completed incumbent and exit before the deadline. The judge awards zero for rejected and timed-out cases. [Scoring](https://frontieror-challenge.com/docs/main/scoring)
-2. **Improve the largest remaining measured gaps.** Large orienteering still earns 14,916 against a reference of 17,388. Large facility location is 1.4% above its official-case reference and the recourse pass takes more time. Measure additional route neighborhoods and trade the marginal objective gain against judge time. Keep testing mixed inventory decisions and divisible route construction with new cases.
+2. **Improve the largest remaining measured gaps.** Large orienteering now earns 15,785 against a reference of 17,388. Large facility location is 1.4% above its official-case reference and the recourse pass takes more time. Trade marginal objective gains against judge time and keep testing mixed inventory decisions and divisible route construction with new cases.
 3. **Improve cold feasibility and objective quality.** The bisection changes improved all five tested cases. The job-shop solver recovered feasibility and reduced tardiness on two new holdouts, with a 10.7% gap to the published reference on one. Cold coverage outside recognized formulations remains a gap. Testing problems are excluded from Stage 1. Organizers expect 20–40% of the qualification problems to be outside the public collection. [Contest FAQ](https://frontieror-challenge.com/faq)
 4. **Use the released time limits for qualification.** The current archive passed the 60-second practice cases in the official image and passed local 10- and 300-second stress tests on those inputs. Replay each qualification archive locally at the newly released case limits. Qualification starts 4 January at 10:30 am IST. [Submission format](https://frontieror-challenge.com/docs/main/submission-format) · [Schedule](https://frontieror-challenge.com/)
 5. **Build a weekly qualification workflow.** Process all ten problems in each round, submit an early complete archive, and use the scored feedback to decide which objective improvements are worth a subsequent slot. Track both private-instance score and runtime share across all four rounds. Finalists need a repeatable autonomous workflow on new final problems and the framework source. Stage 1 allows edits to generated algorithms, and Stage 2 requires autonomy. The detailed final rules are due 1 February. [Contest FAQ](https://frontieror-challenge.com/faq)
