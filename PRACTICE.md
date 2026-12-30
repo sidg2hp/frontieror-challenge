@@ -149,6 +149,24 @@ The two fresh large cases were downloaded after saving the selected solver and a
   --output .local/practice/orienteering-rebuilt-solver.py
 ```
 
+### Large divisible pickup and delivery follow-up
+
+The solver retains the verified solution while trying capacity-aware route merges, nearby route exchanges, and a time-bounded exact-cover search over feasible routes. It checks that every delivery and pickup stop appears once and that the combined load stays within capacity along the route before replacing the incumbent. The first development variant used route merges and exact cover. The second added nearby relocations, swaps and tail exchanges. The frozen version kept the tiny objective at 948 and reduced the two development large cases from 14,535 to 13,816 and from 6,300 to 3,291. The development comparisons are in `.local/runs/divisible-development-as_6e5hb/` and `.local/runs/divisible-neighborhood-development-u68k0i0v/`.
+
+| Fresh case | Previous distance | Improved distance | Reduction | New solver time |
+|---|---:|---:|---:|---:|
+| Public Large 3 | 14,855 | 13,200 | 11.1% | 26.152 s |
+| Synthetic uniform, 199 customers | 13,322 | 11,256 | 15.5% | 25.549 s |
+| Synthetic clustered, 199 customers | 13,691 | 10,592 | 22.6% | 26.199 s |
+
+All three cases passed the published checker in the official image. Public Large 3 has a published reference of 13,361. Public Large 4 and Large 5 have the same solver inputs as development Large 2 and Large 1 respectively, so the fresh comparison excludes them. The two independently seeded synthetic inputs were created after the candidate was frozen. The report, input hashes and frozen source are in `.local/runs/divisible-fresh-holdouts-6mbg5qus/`. [Pinned benchmark data](https://huggingface.co/datasets/frontieror/FrontierOR/tree/ef42a2eac13595453f986d9df0b62e86e75ab596)
+
+```bash
+.venv/bin/python divisible_search.py \
+  --incumbent .local/runs/20261228-190401-patch/solver.py \
+  --output .local/practice/divisible-rebuilt-solver.py
+```
+
 ## Official image rehearsal
 
 The 69,648-byte ZIP passed all 12 public practice cases in FrontierOR's default `python-3.12` Linux amd64 image. The image reported Python 3.12.14, NumPy 2.5.3, SciPy 1.18.1 and OR-Tools 9.15.6755. The local OCI copy matched the registry layers and runtime configuration. The registry manifest was `sha256:c9ba726323f599753fb0f44f463b78f83f4a76bb041926ea66f90d6f03e7ec9b`. The local runner unpacked the unchanged ZIP, exercised its submitted entry points and ran all eight published checkers in that image. It used a 2 CPU quota, 4 GiB without swap, a read-only algorithm mount, and an isolated network namespace. [Main Track image and sandbox](https://frontieror-challenge.com/docs/main/submission-format)
@@ -163,9 +181,13 @@ After the job-shop holdout test, the unchanged eight-problem practice ZIP passed
 
 The orienteering ZIP changes one solver file and preserves the other 23 archive members byte for byte. It passed all 12 official cases in the organizer image at the published 60-second limits. The large route improved from 14,916 to 15,785 and took 12.348 seconds versus 4.477 previously. The other 11 objectives matched. At a locally imposed 10-second limit in the same image, the new large route collected 15,632 in 7.982 seconds. The archive is `.local/runs/orienteering-practice-tkV2vHHi/submission.zip`. The full replay and short-budget check are in `.local/runs/20261229-224650-official-image-50cb_p28/` and `.local/runs/orienteering-short-image-7jz5dqq9/`.
 
+The divisible pickup-and-delivery ZIP changes one solver file and preserves the other 23 members byte for byte. All 12 cases passed in the official image twice at their published 60-second limits. The updated large case cost 13,844 in 25.801 seconds and 13,910 in 25.490 seconds on the two-core repeat, against 14,535 previously. The updated case also passed a 10-second check with a cost of 14,000 in 8.745 seconds. The unchanged large orienteering solver collected 15,632 and 15,652 versus the earlier replay's 15,785. A two-core control run of the previous ZIP, whose orienteering files are byte-identical, collected 15,559. The remaining 10 objectives matched.
+
+The new ZIP is `.local/runs/divisible-practice-aoySeoRq/submission.zip`, and its solver manifest is `.local/practice/divisible-tuned-solvers.json`. The image reports are in `.local/runs/20261230-120725-official-image-e36x54wh/` and `.local/runs/20261230-121006-official-image-5ijae7tw/`. The short-budget check and previous-ZIP control are in `.local/runs/divisible-short-image-bcyv74_w/` and `.local/runs/orienteering-previous-zip-control-wbnthjv5/`.
+
 ```bash
 .venv/bin/python verify_archive.py \
-  --archive .local/runs/orienteering-practice-tkV2vHHi/submission.zip \
+  --archive .local/runs/divisible-practice-aoySeoRq/submission.zip \
   --rootfs .local/toolchain/official-images/python-3.12/bundle/rootfs \
   --image-reference public.ecr.aws/c1l9o3a2/sandbox-python-base:3.12 \
   --image-digest sha256:c9ba726323f599753fb0f44f463b78f83f4a76bb041926ea66f90d6f03e7ec9b \

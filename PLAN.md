@@ -76,5 +76,5 @@ The last day opens at the preceding Friday's 10:30 am IST reset. Treat Friday ev
 
 ## Open questions
 
-- The latest practice ZIP passed all 12 cases at the published limits in the default official image. The previous ZIP passed full 10- and 300-second stress tests. The updated large orienteering solver also passed at 10 seconds in the image. Orienteering, bisection and job-shop objectives each improved on two new holdouts. Cold coverage outside recognized formulations remains unproven.
+- The practice ZIP passed all 12 cases at the published limits in the default official image. The earlier ZIP passed full 10- and 300-second stress tests. Large orienteering, bisection and job-shop objectives each improved on two new holdouts. Divisible pickup and delivery improved on one distinct public holdout and two independently generated large cases. Cold coverage outside recognized formulations remains unproven.
 - FrontierOR plans to publish the final rules on 1 Feb. Finalist count and final workflow packaging are unresolved. [White paper](https://frontieror-challenge.com/white-paper.pdf)
